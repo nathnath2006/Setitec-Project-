@@ -37,11 +37,11 @@ export function comparisonHtml(T, normalEnd) {
   return `
     <div class="grid cols-3">
       ${chartCard("c-energy", "Specific energy", "Median J per mm drilled, OK cycles.",
-        "Spindle energy (∫ spindle power dt) divided by the depth reached. Lower means easier cutting. Only compare tools of the same diameter: a bigger drill needs more energy per mm.")}
+        "Spindle energy (∫ spindle power dt) divided by the depth reached. Lower means easier cutting. Only compare tools of the same diameter: a bigger drill needs more energy per mm. A tool without OK cycles uses all its cycles.")}
       ${chartCard("c-dtorque", "Torque drift", "Change in P95 torque from first to last cycles.",
-        "Mean P95 torque current of the last 10 % of OK cycles compared with the first 10 %. A rising value at constant set-points is a wear signature.")}
+        "Mean P95 torque current of the last 10 % of OK cycles compared with the first 10 %, counted only on cycles run with the tool's final drilling program, so a set-point change is not read as wear. ⚑ = the program changed during the test.")}
       ${chartCard("c-denergy", "Specific-energy drift", "Change in J/mm from first to last cycles.",
-        "Same rule as torque drift, applied to specific energy (last 10 % of OK cycles vs first 10 %).")}
+        "Same rule as torque drift, applied to specific energy.")}
     </div>
     <div class="card" style="margin-top:12px"><div class="card-head"><h3>Tools<span class="sub">Click a row to open the tool.</span></h3></div><div class="table-wrap" id="rank"></div></div>
     ${ko ? `<div class="card" style="margin-top:12px"><div class="card-head"><h3>How KO cycles end<span class="sub">Stop code of each step that ran; the highlighted code is where the cycle ended abnormally.</span></h3>
@@ -79,7 +79,7 @@ function cell(t) {
     <div class="stats"><span><b>${pct(t.ok_rate)}</b> OK</span></div>
     ${outcomeBar(t.outcomes, t.n)}
     ${sparkline(sp.hole_idx, sp.energy, `var(--${t.maker.toLowerCase()})`)}
-    <div class="spark-cap"><span>${fmt(t.energy_mm_med, 0)} J/mm</span><span>drift ${pct(t.drift_energy, 0, true)}</span></div>
+    <div class="spark-cap"><span>${fmt(t.energy_mm_med, 0)} J/mm</span><span>drift ${pct(t.drift_energy, 0, true)}${progFlag(t)}</span></div>
   </a>`;
 }
 
@@ -111,7 +111,7 @@ function chartCard(id, title, sub, how) {
 
 function drawBars(app, T) {
   const c = colors();
-  const ds = [...new Set(T.map((t) => t.diameter))].sort((a, b) => a - b);
+  const order = [...T].sort((a, b) => a.diameter - b.diameter || a.maker.localeCompare(b.maker) || a.tool_ref.localeCompare(b.tool_ref)).map((t) => t.tool_ref);
   const specs = [
     { id: "c-energy", key: "energy_mm_med", fmtv: (v) => `${fmt(v, 0)} J/mm` },
     { id: "c-dtorque", key: "drift_torque", fmtv: (v) => pct(v, 0, true), pctAxis: true },
@@ -121,15 +121,15 @@ function drawBars(app, T) {
     const traces = MAKERS.map((m) => {
       const rows = T.filter((t) => t.maker === m);
       return {
-        type: "bar", name: m, x: rows.map((t) => diam(t.diameter)), y: rows.map((t) => t[s.key]),
-        marker: { color: c.maker[m], cornerradius: 3 }, width: 0.22,
-        customdata: rows.map((t) => [t.tool_ref, s.fmtv(t[s.key])]),
-        hovertemplate: `%{customdata[0]} · ${m} %{x}<br><b>%{customdata[1]}</b><extra></extra>`,
+        type: "bar", name: m, x: rows.map((t) => t.tool_ref), y: rows.map((t) => t[s.key]),
+        marker: { color: c.maker[m], cornerradius: 3 }, width: 0.5,
+        customdata: rows.map((t) => [diam(t.diameter), s.fmtv(t[s.key])]),
+        hovertemplate: `%{x} · ${m} %{customdata[0]}<br><b>%{customdata[1]}</b><extra></extra>`,
       };
     }).filter((tr) => tr.x.length);
     plot(app.querySelector(`#${s.id}`), traces, {
-      barmode: "group", height: 240, margin: { l: 4, r: 8, t: 6, b: 4 },
-      xaxis: { categoryorder: "array", categoryarray: ds.map(diam), showgrid: false, ticks: "" },
+      barmode: "relative", height: 240, margin: { l: 4, r: 8, t: 6, b: 4 }, bargap: 0.35,
+      xaxis: { categoryorder: "array", categoryarray: order, showgrid: false, ticks: "", tickfont: { size: 11 } },
       yaxis: { tickformat: s.pctAxis ? "+.0%" : ",.0f", zeroline: s.pctAxis, zerolinecolor: c.axis, zerolinewidth: 1, title: { text: "" }, rangemode: "tozero" },
     });
     const rows = [...T].sort((a, b) => a.diameter - b.diameter || a.maker.localeCompare(b.maker));
@@ -138,6 +138,7 @@ function drawBars(app, T) {
   }
 }
 
+const progFlag = (t) => t.program_changes.length ? ` <span class="prog-flag" title="Program changed ${t.program_changes.length}× during the test; drift uses the final program only">⚑</span>` : "";
 function rankCols() {
   const drift = (k) => (t) => `<span class="${t[k] > 0 ? "pos" : "neg"}">${pct(t[k], 0, true)}</span>`;
   return [
@@ -148,7 +149,7 @@ function rankCols() {
     { key: "cycle_time_med", label: "Cycle time (s)", num: true, html: (t) => fmt(t.cycle_time_med, 0), title: "Median, OK cycles" },
     { key: "depth_med", label: "Depth (mm)", num: true, html: (t) => fmt(t.depth_med, 1), title: "Median depth reached, OK cycles" },
     { key: "energy_mm_med", label: "Spec. energy (J/mm)", num: true, html: (t) => fmt(t.energy_mm_med, 0), title: "Median, OK cycles" },
-    { key: "drift_energy", label: "Energy drift", num: true, html: drift("drift_energy") },
+    { key: "drift_energy", label: "Energy drift", num: true, html: (t) => drift("drift_energy")(t) + progFlag(t) },
     { key: "drift_torque", label: "Torque P95 drift", num: true, html: drift("drift_torque") },
     { key: "start", label: "Tested", html: (t) => `${day(t.start)} <span class="muted">· ${fmt(t.span_h, 1)} h</span>` },
   ];

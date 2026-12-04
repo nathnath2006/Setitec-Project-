@@ -74,7 +74,7 @@ export async function renderGroup(root, fleet) {
 
   ${G ? `<section>
     <div class="section-head"><h2>Outliers</h2><p>${G.points.outlier.filter(Boolean).length} cycles with at least one feature beyond ${G.z_threshold}σ of the group.</p>
-      ${info(`Robust z = (value − group median) ÷ spread, where spread is the median absolute deviation (scaled to match a standard deviation, and never smaller than the mean absolute deviation, so a feature where most cycles share one value cannot explode). Both are taken on the ${G.basis === "ok" ? "OK" : ""} cycles of the group. Robust statistics are not pulled by the outliers themselves. KO cycles are scored against the same baseline, so an aborted cycle usually shows a short cycle time. Change the threshold in Settings.`)}
+      ${info(`Robust z = (value − group median) ÷ spread, where spread is the median absolute deviation (scaled to match a standard deviation, and never smaller than the mean absolute deviation, so a feature where most cycles share one value cannot explode). Both are taken on the ${G.basis === "ok" ? "OK cycles" : "cycles (fewer than 10 OK cycles: all cycles)"} of the group. Robust statistics are not pulled by the outliers themselves. KO cycles are scored against the same baseline, so an aborted cycle usually shows a short cycle time. Change the threshold in Settings.`)}
       <div class="controls">${seg("outf", [["all", "All"], ["ok", "OK cycles"], ["ko", "KO cycles"]], state.outlierFilter)}</div></div>
     <div class="card"><div class="t-scroll" id="outliers" style="max-height:380px"></div></div>
   </section>
@@ -124,7 +124,7 @@ function methodLine(G, s) {
 function methodHtml(G, s) {
   const pcs = G ? G.loadings.map((l, i) => `<b>Axis ${i + 1}</b> (${pct(G.explained[i], 0)} of the spread): mostly ${l.slice(0, 3).map((x) => `${x.weight > 0 ? "+" : "−"}${FEATURES[x.feature]?.label}`).join(", ")}.`).join("<br>") : "";
   return `Each cycle is described by the selected features, scaled as robust z-scores. The map projects them on the two directions where cycles differ most (PCA), so distance on the map ≈ difference in behaviour.<br><br>
-    ${pcs}<br><br>Clusters: k-means on the same scores, k between ${s.kmin} and ${s.kmax} chosen by silhouette (higher = better separated). Fitted on OK cycles; KO cycles are placed afterwards (hollow dots). ● OK · ○ KO · × outlier.`;
+    ${pcs}<br><br>Clusters: k-means on the same scores, k between ${s.kmin} and ${s.kmax} chosen by silhouette (higher = better separated). Fitted on ${G.basis === "ok" ? "OK cycles; KO cycles are placed afterwards" : "all cycles (fewer than 10 OK cycles)"} (KO = hollow dots). ● OK · ○ KO · × outlier.`;
 }
 
 function rows(G) {
@@ -225,11 +225,10 @@ function drawProfiles(app, G) {
     height: 90 + G.clusters.length * 46, margin: { l: 4, r: 4, t: 8, b: 4 },
     xaxis: { showgrid: false, showline: false, ticks: "", side: "top" }, yaxis: { showgrid: false, showline: false, ticks: "", autorange: "reversed" },
   });
-  const unit = Object.fromEntries(G.features.map((x) => [x.key, x.unit]));
-  app.querySelector("#cluster-table").innerHTML = `<table class="t"><thead><tr><th>Cluster</th><th class="num">Cycles</th><th class="num">OK</th><th class="num">KO</th><th class="num">Outliers</th><th class="num">Life position</th>${
-    G.features.map((f) => `<th class="num">${esc(f.label)} (${f.unit})</th>`).join("")}<th>Tools</th></tr></thead><tbody>${G.clusters.map((cl) => `<tr>
-      <td><span class="cluster-pill" style="border-color:${catColor(cl.id)}">${cl.name}</span> ${esc(traitText(cl))}</td><td class="num">${cl.n}</td><td class="num">${cl.n_ok}</td><td class="num">${cl.n_ko}</td><td class="num">${cl.n_outliers}</td><td class="num">${lifeText(cl.life_median)}</td>
+  app.querySelector("#cluster-table").innerHTML = `<table class="t cluster-t"><thead><tr><th>Cluster</th><th class="num">Cycles<br><span class="muted">OK · KO</span></th><th class="num">Outliers</th><th class="num">Life<br><span class="muted">position</span></th>${
+    G.features.map((f) => `<th class="num">${esc(f.label)}<br><span class="muted">${f.unit}</span></th>`).join("")}<th>Tools</th></tr></thead><tbody>${G.clusters.map((cl) => `<tr>
+      <td><span class="cluster-pill" style="border-color:${catColor(cl.id)}">${cl.name}</span></td><td class="num">${cl.n}<br><span class="muted">${cl.n_ok} · ${cl.n_ko}</span></td><td class="num">${cl.n_outliers}</td><td class="num">${lifeText(cl.life_median)}</td>
       ${G.features.map((f) => `<td class="num">${fmt(cl.raw_median[f.key], 2)}</td>`).join("")}
-      <td>${Object.entries(cl.tools).sort((a, b) => b[1] - a[1]).map(([r, n]) => `<span class="mono">${esc(r)}</span> ${n}`).join(", ")}</td></tr>`).join("")}</tbody></table>
+      <td class="wrap">${Object.entries(cl.tools).sort((a, b) => b[1] - a[1]).map(([r, n]) => `<span class="mono">${esc(r)}</span>&nbsp;${n}`).join(", ")}</td></tr>`).join("")}</tbody></table>
     <p class="note">Feature columns: median raw value of the cluster${G.normalised ? " (before diameter scaling)" : ""}.</p>`;
 }

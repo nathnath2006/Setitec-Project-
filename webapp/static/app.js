@@ -1,9 +1,9 @@
 // Router + shared state.
 // Routes: #/studies · #/settings · #/study/<id>/<tab>[/<tool>[/<file_id>]]
 //   tabs: overview · ingest · individual · group · validate
-import { get, purge, esc, day } from "./ui.js";
+import { get, purge, esc } from "./ui.js";
 import { renderStudyHome, renderStudy } from "./study.js";
-import { renderSettings, applyTheme } from "./settings.js";
+import { renderSettings } from "./settings.js";
 
 const app = document.getElementById("app");
 const stored = (() => { try { return JSON.parse(localStorage.getItem("setitec.state") || "{}"); } catch { return {}; } })();
@@ -59,20 +59,12 @@ async function route() {
     app.replaceChildren(...html.childNodes);
     after?.(app);
     persist();
-    const total = fleet.totals;
-    document.getElementById("dataset").textContent = `${fleet.tools.length} tools · ${total.n} cycles · ${day(total.start)} – ${day(total.end)} ${new Date(total.end).getFullYear()}`;
   } catch (e) {
     console.error(e);
-    app.innerHTML = `<div class="startup-error"><h1>Data could not be loaded</h1><p>${esc(e.message)}</p><p>Check that <code>Data/Output Data</code> exists, then restart the server.</p></div>`;
+    app.innerHTML = `<div class="startup-error"><h1>The workbench could not load</h1><p>${esc(e.message)}</p><p>Check that the server is running and that <code>Data/Output Data</code> exists, then reload.</p><p><a href="#/studies">Back to studies</a></p></div>`;
   } finally { if (my === token) app.classList.remove("loading"); }
 }
 
-document.getElementById("theme-btn").addEventListener("click", () => {
-  const dark = getComputedStyle(document.documentElement).colorScheme.includes("dark");
-  applyTheme(dark ? "light" : "dark");
-  route();
-});
-document.getElementById("profile-btn").addEventListener("click", () => go("#/settings"));
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => route());
 window.addEventListener("hashchange", () => { window.scrollTo(0, 0); route(); });
 route();

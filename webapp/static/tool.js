@@ -26,6 +26,8 @@ export async function renderTool(root, fleet, ref) {
   const outliers = new Map();
   if (G) G.points.file_id.forEach((f, i) => { if (G.points.outlier[i] && G.points.tool_ref[i] === ref) outliers.set(f, G.points.reasons[i]); });
   H.forEach((h) => { h.outlier = outliers.get(h.file_id) || null; });
+  const changes = S.program_changes || [];
+  const finalOnly = S.drift_scope === "final"; // drift is computed on cycles of the final program only
 
   root.innerHTML = `
   <div class="filters">
@@ -39,6 +41,7 @@ export async function renderTool(root, fleet, ref) {
     <div class="meta"><span>Head <b class="mono">${esc(S.head)}</b></span><span>${date(S.start, true)} → ${date(S.end)} <span class="muted">(${fmt(S.span_h, 1)} h)</span></span></div>
   </div>
   ${hasOk ? "" : `<div class="notice"><span class="notice-mark">!</span><span>${esc(ref)} has no OK cycle: envelopes, drift and correlations use all ${S.n} cycles.</span></div>`}
+  ${changes.length ? `<div class="notice"><span class="notice-mark">⚑</span><span>The drilling program changed ${changes.length === 1 ? "once" : `${changes.length} times`} (before cycle ${changes.map((c) => c.hole_idx).join(", ")}). ${finalOnly ? `Drift uses only the ${S.drift_n} ${hasOk ? "OK " : ""}cycles run with the final program.` : "Too few cycles share the final program: drift mixes programs."}</span></div>` : ""}
 
   <section style="margin-top:16px">
   ${tiles([
@@ -47,9 +50,9 @@ export async function renderTool(root, fleet, ref) {
     ["Cycle time", `${fmt(S.cycle_time_med, 0)}<small>s</small>`, "median"],
     ["Depth reached", `${fmt(S.depth_med, 1)}<small>mm</small>`, "median"],
     ["Specific energy", `${fmt(S.energy_mm_med, 0)}<small>J/mm</small>`, "median"],
-    ["Energy drift", pct(S.drift_energy, 0, true), "first → last 10 % of cycles"],
-    ["Torque P95 drift", pct(S.drift_torque, 0, true), "first → last 10 % of cycles"],
-    ["Group outliers", G ? String(outliers.size) : "–", G ? `${H.filter((h) => h.outlier && h.cycle_ok).length} OK · ${H.filter((h) => h.outlier && !h.cycle_ok).length} KO · <a href="${tabHref("group")}">${diam(S.diameter)} group</a>` : "unavailable"],
+    ["Energy drift", pct(S.drift_energy, 0, true), finalOnly ? "final program" : "first → last 10 %"],
+    ["Torque P95 drift", pct(S.drift_torque, 0, true), finalOnly ? "final program" : "first → last 10 %"],
+    ["Group outliers", G ? String(outliers.size) : "–", G ? `${H.filter((h) => h.outlier && h.cycle_ok).length} OK · ${H.filter((h) => h.outlier && !h.cycle_ok).length} KO` : "unavailable"],
   ])}
   </section>
 
@@ -65,7 +68,7 @@ export async function renderTool(root, fleet, ref) {
 
   <section>
     <div class="section-head"><h2>Wear trend</h2>
-      <p>The chosen indicator for each cycle, in drilling order.</p>${info(`Line = rolling median of ${ROLL} ${hasOk ? "OK " : ""}cycles. Torque or energy rising at constant set-points is the wear signature. A ring marks a group outlier: a cycle far from the other ${diam(S.diameter)} tools on at least one feature (see Group tab).`)}
+      <p>The chosen indicator for each cycle, in drilling order.</p>${info(`Line = rolling median of ${ROLL} ${hasOk ? "OK " : ""}cycles. Torque or energy rising at constant set-points is the wear signature${changes.length ? "; dashed lines ⚑ mark program changes, and the first → last change is taken on the final program only" : ""}. A ring marks a group outlier: a cycle far from the other ${diam(S.diameter)} tools on at least one feature (see <a href="${tabHref("group")}">Group</a>).`)}
       <div class="controls filter"><label for="kpi">Indicator</label>
         <select class="sel" id="kpi">${Object.entries(KPIS).map(([k, v]) => `<option value="${k}"${k === state.kpi ? " selected" : ""}>${esc(v.label)} (${v.unit})</option>`).join("")}</select></div>
     </div>
@@ -74,7 +77,7 @@ export async function renderTool(root, fleet, ref) {
       <div class="chart" id="wear"></div>
     </div>
     <div class="card" style="margin-top:12px">
-      <div class="card-head"><h3>Drift by step<span class="sub">Change from the first to the last 10 % of ${hasOk ? "OK " : ""}cycles. Red = increases with use.</span></h3></div>
+      <div class="card-head"><h3>Drift by step<span class="sub">Change from the first to the last 10 % of ${hasOk ? "OK " : ""}cycles${finalOnly ? " of the final program" : ""}. Red = increases with use.</span></h3></div>
       <div class="table-wrap" id="drift"></div>
     </div>
   </section>
@@ -86,7 +89,7 @@ export async function renderTool(root, fleet, ref) {
     </div>
     <div class="card"><div class="chart" id="sig" style="height:460px"></div></div>
     <div class="card" style="margin-top:12px">
-      <div class="card-head"><h3>Early life vs late life<span class="sub">Mean of the first and last 10 % of cycles over the 10–90 % band.</span></h3></div>
+      <div class="card-head"><h3>Early life vs late life<span class="sub">Mean of the first and last 10 % of cycles${finalOnly ? " of the final program" : ""} over the 10–90 % band.</span></h3></div>
       <div class="legend" id="env-legend"></div>
       <div class="chart" id="env" style="height:340px"></div>
     </div>
@@ -129,7 +132,7 @@ export async function renderTool(root, fleet, ref) {
     app.querySelector("#corr-box").addEventListener("toggle", (e) => e.target.open && drawCorr(app, d, corrStep, hasOk));
 
     drawWear(app, d, H, cuttingSteps, includeKo, hasOk, outliers);
-    app.querySelector("#drift").innerHTML = driftTable(d, cuttingSteps, hasOk);
+    app.querySelector("#drift").innerHTML = driftTable(d, cuttingSteps, hasOk, finalOnly);
     drawSignature(app, d, byIdx, includeKo);
     drawEnvelope(app, d, byIdx, includeKo, hasOk);
     if (S.n_ko) drawFailures(app, d, H, byIdx, hasOk);
@@ -177,7 +180,8 @@ function drawWear(app, d, H, steps, includeKo, hasOk, outliers) {
     const g = F.filter((r) => r.step === p.step).sort((a, b) => a.hole_idx - b.hole_idx);
     const ref = hasOk ? g.filter((r) => r.cycle_ok) : g;
     const ko = g.filter((r) => !r.cycle_ok);
-    const rel = relChange(ref.map((r) => r.hole_idx), ref.map((r) => r[kpi]));
+    const drift = d.summary.drift_scope === "final" ? ref.filter((r) => r.final_program) : ref;
+    const rel = relChange(drift.map((r) => r.hole_idx), drift.map((r) => r[kpi]));
     const y1 = 1 - (k * (rowH + gap)) / plotH, y0 = y1 - rowH / plotH;
     layout[`yaxis${ax}`] = { domain: [Math.max(0, y0), Math.min(1, y1)], title: { text: meta.unit }, anchor: "x", rangemode: "normal" };
     annotations.push({ xref: "paper", yref: "paper", x: 0, y: y1, yanchor: "bottom", xanchor: "left", showarrow: false,
@@ -197,6 +201,11 @@ function drawWear(app, d, H, steps, includeKo, hasOk, outliers) {
       customdata: out.map((r) => reasonText(outliers.get(r.file_id))),
       hovertemplate: `Cycle %{x} · group outlier<br>%{customdata}<extra></extra>` });
   });
+  const changes = d.summary.program_changes || [];
+  layout.shapes = changes.map((ch) => ({ type: "line", xref: "x", yref: "paper", x0: ch.hole_idx - 0.5, x1: ch.hole_idx - 0.5, y0: 0, y1: 1,
+    line: { color: c.ink2, width: 1, dash: "dot" }, layer: "below" }));
+  changes.forEach((ch) => annotations.push({ xref: "x", yref: "paper", x: ch.hole_idx - 0.5, y: 1, yanchor: "bottom", yshift: 12, showarrow: false,
+    text: "⚑", font: { size: 12, color: c.ink2 }, hovertext: `Program change before cycle ${ch.hole_idx}<br>${ch.what.slice(0, 6).map(esc).join("<br>")}` }));
   layout.annotations = annotations;
   layout.xaxis = { title: { text: "Cycle # (drilling order)" }, anchor: n > 1 ? `y${n}` : "y", range: [0, Math.max(...H.map((h) => h.hole_idx)) + 1] };
   const el = app.querySelector("#wear");
@@ -204,10 +213,10 @@ function drawWear(app, d, H, steps, includeKo, hasOk, outliers) {
   plot(el, traces, layout);
 }
 
-function driftTable(d, steps, hasOk) {
+function driftTable(d, steps, hasOk, finalOnly) {
   const F = rows(d.step_feat);
   const cols = steps.map((p) => {
-    const g = F.filter((r) => r.step === p.step && (hasOk ? r.cycle_ok : true));
+    const g = F.filter((r) => r.step === p.step && (hasOk ? r.cycle_ok : true) && (!finalOnly || r.final_program));
     return { p, g };
   });
   return `<table class="t"><thead><tr><th>Indicator</th>${cols.map(({ p }) => `<th class="num">${esc(stepTitle(p))}</th>`).join("")}</tr></thead>
@@ -288,9 +297,11 @@ function drawEnvelope(app, d, byIdx, includeKo, hasOk) {
   const idx = profileRows(d, byIdx, includeKo);
   const el = app.querySelector("#env");
   if (idx.length < 3) { el.innerHTML = emptyState("Not enough cycles."); return; }
-  const k = Math.max(3, Math.round(idx.length * 0.1));
   const [p10, p50, p90] = envelope(M, idx);
-  const early = colMean(M, idx.slice(0, k)), late = colMean(M, idx.slice(-k));
+  const finalIdx = d.summary.drift_scope === "final" ? idx.filter((i) => byIdx.get(d.profiles.hole_idx[i])?.final_program) : idx;
+  const life = finalIdx.length >= 6 ? finalIdx : idx;
+  const k = Math.max(3, Math.round(life.length * 0.1));
+  const early = colMean(M, life.slice(0, k)), late = colMean(M, life.slice(-k));
   const what = includeKo ? "cycles" : "OK cycles";
   app.querySelector("#env-legend").innerHTML = `
     <span><i style="background:${rgba("#898781", 0.35)}"></i>All ${what}, 10–90 %</span>
@@ -370,7 +381,7 @@ function drawCorr(app, d, step, hasOk) {
   plot(app.querySelector("#corr"), [{
     type: "heatmap", x: labels, y: labels, z, zmin: -1, zmax: 1, xgap: 2, ygap: 2,
     colorscale: [[0, c.divNeg], [0.5, c.divMid], [1, c.divPos]],
-    text: z.map((r) => r.map((v) => (v == null ? "" : v.toFixed(2)))), texttemplate: "%{text}", textfont: { size: 10 },
+    text: z.map((r) => r.map((v) => (v == null ? "" : v.toFixed(2)))), texttemplate: "%{text}", textfont: { size: 11 },
     colorbar: { thickness: 10, outlinewidth: 0, title: { text: "r", font: { size: 11, color: c.ink2 } }, tickfont: { size: 11, color: c.ink2 } },
     hovertemplate: "%{y} × %{x}<br><b>r = %{z:.2f}</b><extra></extra>",
   }], {

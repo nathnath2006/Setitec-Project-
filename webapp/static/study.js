@@ -1,6 +1,6 @@
 // Study workspace: studies list, study shell (sidebar + tabs) and the Overview / Data review /
 // Validation tabs. Individual and Group tabs are delegated to tool.js / cycle.js / group.js.
-import { esc, fmt, day, info } from "./ui.js";
+import { esc, fmt, info, confirmButton } from "./ui.js";
 import { fleetTiles, matrixHtml } from "./fleet.js";
 import { renderTool } from "./tool.js";
 import { renderCycle } from "./cycle.js";
@@ -29,24 +29,22 @@ function studies() {
   return initial;
 }
 function saveStudies(items) { try { localStorage.setItem(STORE, JSON.stringify(items)); } catch {} }
-function studyById(id) { return studies().find((s) => s.id === id) || studies()[0]; }
+function studyById(id) { return studies().find((s) => s.id === id) || null; }
 const setStudy = (id, patch) => saveStudies(studies().map((s) => s.id === id ? { ...s, ...patch } : s));
 const safeDate = (iso) => {
   const d = new Date(iso);
   return Number.isNaN(+d) ? "—" : `${d.getDate()} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getMonth()]} ${d.getFullYear()}`;
 };
-const short = (value, n = 48) => value.length > n ? `${value.slice(0, n - 1)}…` : value;
 function metricTiles(items) {
   return `<div class="tiles">${items.map(([label, value, detail]) => `<div class="tile"><div class="k">${esc(label)}</div><div class="v">${value}</div>${detail ? `<div class="d">${detail}</div>` : ""}</div>`).join("")}</div>`;
 }
 
 export function sidebar(active, study = null) {
-  const sid = study && encodeURIComponent(study.id);
+  const list = studies().slice(0, 8).map((s) => `<a class="side-study ${study?.id === s.id ? "active" : ""}" href="#/study/${encodeURIComponent(s.id)}/overview" title="${esc(s.name)}"><span class="study-dot"></span><span>${esc(s.name)}</span></a>`).join("");
   return `<aside class="side-nav">
-    <div class="side-kicker">WORKSPACE</div>
+    <a class="brand" href="#/studies"><b>SETITEC</b><span>Performance workbench</span></a>
     <a class="side-link ${active === "studies" ? "active" : ""}" href="#/studies"><span class="side-icon">▦</span>Studies</a>
-    ${study ? `<div class="side-study"><span class="study-dot"></span><span title="${esc(study.name)}">${esc(short(study.name, 26))}</span></div>
-      ${TABS.map(([key, label, icon]) => `<a class="side-link ${active === key ? "active" : ""}" href="#/study/${sid}/${key}"><span class="side-icon">${icon}</span>${label}${key === "ingest" && study.dataValidated ? '<span class="side-check">✓</span>' : ""}</a>`).join("")}` : ""}
+    <div class="side-studies">${list}</div>
     <div class="side-spacer"></div>
     <a class="side-link ${active === "settings" ? "active" : ""}" href="#/settings"><span class="side-icon">⚙</span>Settings</a>
     <div class="side-user"><span class="avatar">N</span><span><b>Nathan</b><small>${serverStatusHtml(activeServer(), true)}</small></span></div>
@@ -62,31 +60,45 @@ export function frame(active, study, content) {
 
 export function renderStudyHome(root, fleet) {
   const all = studies();
-  const cards = all.map((s) => `<a class="study-card" href="#/study/${encodeURIComponent(s.id)}/overview">
-    <div class="study-card-head"><span class="study-type">STUDY</span><span class="study-open">Open →</span></div>
-    <h2>${esc(s.name)}</h2><p>${esc(s.source)}</p>
-    <div class="study-card-foot"><span class="review-chip ${s.dataValidated ? "reviewed" : ""}">${s.dataValidated ? "Data reviewed" : "Data not reviewed"}</span><span>${esc(safeDate(s.created))}</span></div>
-  </a>`).join("");
+  const cards = all.map((s) => `<article class="study-card">
+    <h2><a class="study-link" href="#/study/${encodeURIComponent(s.id)}/overview">${esc(s.name)}</a></h2><p>${esc(s.source)}</p>
+    <div class="study-card-foot"><span class="review-chip ${s.dataValidated ? "reviewed" : ""}">${s.dataValidated ? "Data reviewed ✓" : "Data not reviewed"}</span><span>${esc(safeDate(s.created))}</span>
+      ${all.length > 1 ? `<button class="link-btn danger" data-delete="${esc(s.id)}" aria-label="Delete ${esc(s.name)}">Delete</button>` : ""}</div>
+  </article>`).join("");
   root.innerHTML = frame("studies", null, `
-    <div class="home-head"><div><h1>Studies</h1><p>${fmt(fleet.tools.length, 0)} tools · ${fmt(fleet.totals.n, 0)} cycles in the current dataset.</p></div>
-      <button class="primary-btn" id="new-study">＋ New study</button></div>
-    <div class="study-grid">${cards}<button class="study-card study-create" id="new-study-card"><span class="create-plus">＋</span><b>New study</b><span>Start from a folder or the local dataset.</span></button></div>`);
-  const create = () => {
-    const name = window.prompt("Name this study");
-    if (!name?.trim()) return;
+    <div class="home-head"><div><h1>Studies</h1><p>${fmt(fleet.tools.length, 0)} tools · ${fmt(fleet.totals.n, 0)} cycles in the current dataset.</p></div></div>
+    <div class="study-grid">${cards}<form class="study-card study-create" id="new-study-form"><b>New study</b>
+      <input id="new-study-name" placeholder="Study name" autocomplete="off" maxlength="120" required aria-label="Study name">
+      <button class="primary-btn" type="submit">Create</button></form></div>`);
+  root.querySelector("#new-study-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const name = e.currentTarget.querySelector("#new-study-name").value.trim();
+    if (!name) return;
     const id = `study-${Date.now().toString(36)}`;
-    saveStudies([{ id, name: name.trim(), source: "Local dataset", folder: "", dataValidated: false, created: new Date().toISOString() }, ...studies()]);
-    location.hash = `#/study/${encodeURIComponent(id)}/overview`;
-  };
-  root.querySelector("#new-study").addEventListener("click", create);
-  root.querySelector("#new-study-card").addEventListener("click", create);
+    saveStudies([{ id, name, source: "Local dataset", folder: "", dataValidated: false, created: new Date().toISOString() }, ...studies()]);
+    go(`#/study/${encodeURIComponent(id)}/overview`);
+  });
+  root.querySelectorAll("[data-delete]").forEach((btn) => confirmButton(btn, () => {
+    const id = btn.dataset.delete;
+    saveStudies(studies().filter((s) => s.id !== id));
+    try { localStorage.removeItem(`setitec.reviews.${id}`); } catch {}
+    lastReports.delete(id);
+    if (state.study === id) state.study = null;
+    dispatchEvent(new HashChangeEvent("hashchange"));
+  }, "Confirm"));
 }
+
+const notFound = (title, text, href, label) =>
+  `<div class="review-empty"><b>${esc(title)}</b><p>${esc(text)}</p><a class="quiet-btn" href="${href}">${esc(label)}</a></div>`;
 
 // Returns the draw callback of the tab, or false when it redirected.
 export async function renderStudy(root, fleet, id, tab = "overview", a, b) {
   const study = studyById(id);
-  if (study.id !== id) { go(`#/study/${encodeURIComponent(study.id)}/${tab}`); return false; }
-  if (!TABS.some(([key]) => key === tab)) tab = "overview";
+  if (!study) {
+    root.innerHTML = frame(null, null, notFound("Study not found", "It may have been deleted, or the link is from another browser.", "#/studies", "All studies"));
+    return null;
+  }
+  if (!TABS.some(([key]) => key === tab)) { go(`#/study/${encodeURIComponent(study.id)}/overview`); return false; }
   if (tab === "individual" && !a) {
     const ref = fleet.tools.some((t) => t.tool_ref === state.tool) ? state.tool : fleet.tools[0].tool_ref;
     go(toolHref(ref)); return false;
@@ -94,24 +106,57 @@ export async function renderStudy(root, fleet, id, tab = "overview", a, b) {
   const sid = encodeURIComponent(study.id);
   const tabs = TABS.map(([key, label]) => `<a href="#/study/${sid}/${key}" class="study-tab ${tab === key ? "active" : ""}">${label}${key === "ingest" && study.dataValidated ? '<span class="tab-check">✓</span>' : ""}</a>`).join("");
   root.innerHTML = frame(tab, study, `
-    <div class="study-heading"><div><a class="study-crumb" href="#/studies">Studies</a><h1>${esc(study.name)}</h1></div><button class="quiet-btn" id="rename-study">Rename</button></div>
+    <div class="study-heading"><h1 id="study-name">${esc(study.name)}</h1><button class="link-btn" id="rename-study">Rename</button></div>
     <nav class="study-tabs" aria-label="Study sections">${tabs}</nav><div id="study-tab-body"></div>`);
-  root.querySelector("#rename-study").addEventListener("click", () => {
-    const name = window.prompt("Rename this study", study.name);
-    if (name?.trim()) { setStudy(study.id, { name: name.trim() }); dispatchEvent(new HashChangeEvent("hashchange")); }
-  });
+  bindRename(root, study);
   const body = root.querySelector("#study-tab-body");
-  if (tab === "overview") overview(body, fleet, study);
-  if (tab === "ingest") return ingestion(body, study);
-  if (tab === "individual") {
-    if (!fleet.tools.some((t) => t.tool_ref === a)) { go(toolHref(fleet.tools[0].tool_ref)); return false; }
-    state.tool = a;
-    if (b != null && /^\d+$/.test(b)) { state.cycle = +b; return renderCycle(body, fleet, +b); }
-    return renderTool(body, fleet, a);
+  try {
+    if (tab === "overview") overview(body, fleet, study);
+    if (tab === "ingest") return ingestion(body, study);
+    if (tab === "individual") {
+      if (!fleet.tools.some((t) => t.tool_ref === a)) {
+        body.innerHTML = notFound(`Tool ${a} not found`, "This dataset has no tool with that reference.", toolHref(fleet.tools[0].tool_ref), "Open the first tool");
+        return null;
+      }
+      state.tool = a;
+      if (b != null) {
+        if (!/^\d+$/.test(b)) { go(toolHref(a)); return false; }
+        state.cycle = +b;
+        return await renderCycle(body, fleet, +b, a);
+      }
+      return await renderTool(body, fleet, a);
+    }
+    if (tab === "group") return await renderGroup(body, fleet);
+    if (tab === "validate") validation(body, fleet, study);
+  } catch (e) {
+    if (e.status !== 404) throw e;
+    const back = tab === "individual" && a ? [toolHref(a), `Back to ${a}`] : [`#/study/${sid}/overview`, "Back to overview"];
+    body.innerHTML = notFound("Not found", b != null ? `No cycle with id ${b} in this dataset.` : e.message, ...back);
   }
-  if (tab === "group") return renderGroup(body, fleet);
-  if (tab === "validate") validation(body, fleet, study);
   return null;
+}
+
+function bindRename(root, study) {
+  const btn = root.querySelector("#rename-study");
+  btn.addEventListener("click", () => {
+    const h1 = btn.parentElement.querySelector("#study-name");
+    const form = document.createElement("form");
+    form.className = "rename-form";
+    form.innerHTML = `<input value="${esc(study.name)}" maxlength="120" aria-label="Study name" required><button class="primary-btn" type="submit">Save</button><button class="quiet-btn" type="button">Cancel</button>`;
+    const restore = () => { form.replaceWith(h1); btn.hidden = false; };
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const name = form.querySelector("input").value.trim();
+      if (!name) return;
+      setStudy(study.id, { name }); study.name = name;
+      h1.textContent = name; restore();
+      document.querySelectorAll(".side-study.active span:last-child").forEach((el) => { el.textContent = name; });
+    });
+    form.querySelector("button[type=button]").addEventListener("click", restore);
+    form.addEventListener("keydown", (e) => { if (e.key === "Escape") restore(); });
+    h1.replaceWith(form); btn.hidden = true;
+    form.querySelector("input").select();
+  });
 }
 
 function overview(body, fleet, study) {
@@ -121,7 +166,7 @@ function overview(body, fleet, study) {
     ${fleetTiles(fleet)}
     <section>
       <div class="section-head"><h2>Tools by maker and diameter</h2><p>Click a tool to open its individual analysis.</p>
-        ${info("Bar = share of OK and KO cycles. Trace = specific energy over the tool's life (thin: each cycle, bold: 9-cycle median). Drift = last 10 % of OK cycles vs first 10 %.")}</div>
+        ${info("Bar = share of OK and KO cycles. Trace = specific energy over the tool's life (thin: each cycle, bold: 9-cycle median). Drift = change in specific energy between the first and last 10 % of OK cycles, counted only on cycles run with the tool's final drilling program. ⚑ = the program changed during the test.")}</div>
       ${matrixHtml(fleet)}
     </section>
     <section>
@@ -139,8 +184,8 @@ function ingestion(body, study) {
   const report = lastReports.get(study.id);
   const server = activeServer();
   body.innerHTML = `<div class="ingest-layout"><div class="ingest-main">
-      <div class="source-options"><label class="source-card selected"><input type="radio" name="source-type" value="folder" checked><span class="source-glyph">▤</span><span><b>Folder</b><small>Setitec XLS exports or CSV files</small></span><span class="source-check">●</span></label>
-        <label class="source-card"><input type="radio" name="source-type" value="server"><span class="source-glyph">⌁</span><span><b>Setitec server</b><small>${esc(server.name)}</small></span><span class="source-check">●</span></label></div>
+      <div class="source-options"><label class="source-card selected"><input type="radio" name="source-type" value="folder" checked><span class="source-glyph">▤</span><span><b>Folder</b><small>Setitec XLS exports or CSV files</small></span></label>
+        <label class="source-card"><input type="radio" name="source-type" value="server"><span class="source-glyph">⌁</span><span><b>Setitec server</b><small>${esc(server.name)}</small></span></label></div>
       <form class="folder-form" id="scan-form"><label for="folder-path">Folder</label><div class="folder-input-row"><input id="folder-path" name="folder" value="${esc(study.folder || "")}" placeholder="Data/04 Qualification Outils Coupants" autocomplete="off"><button class="primary-btn" type="submit">Scan folder <span>→</span></button></div><p class="field-hint">Read-only: files are inspected, not modified or imported.</p><div id="scan-error" class="inline-error hidden"></div></form>
       <div class="server-form hidden" id="server-form"><div class="server-line">${serverStatusHtml(server)}<span class="muted">${esc(server.kind === "demo" ? "Local dataset" : `${server.host}:${server.port}`)}</span></div><a class="quiet-btn" href="#/settings">Manage connections</a></div>
       <div id="scan-result">${report ? reportHtml(report, study) : placeholderReview()}</div>
@@ -187,7 +232,7 @@ function reportHtml(report, study) {
     return `<tr><td>${esc(name)}</td><td class="num">${fmt(q.rows, 0)}</td><td class="num">${missingPct}${q.non_numeric ? ` <span class="muted">· ${fmt(q.non_numeric, 0)} non-numeric</span>` : ""}</td><td class="num">${fmt(q.p50, 3)}</td><td class="num">${fmt(q.p95, 3)}</td><td class="num">${fmt(q.min, 3)} – ${fmt(q.max, 3)}</td></tr>`;
   }).join("");
   const files = report.files.map((f) => `<tr><td title="${esc(f.name)}"><span class="mono file-name">${esc(f.name)}</span></td><td>${esc(f.format.toUpperCase())}</td><td class="num">${fmt(f.rows, 0)}</td><td><span class="file-state ${f.status === "error" ? "error" : f.notes.length ? "note" : ""}">${f.status === "error" ? "Read error" : f.notes.length ? "Check" : "Read"}</span></td><td class="muted">${esc(f.notes.join(" · ") || (f.sections.length ? f.sections.join(", ") : f.signals.join(", ")))}</td></tr>`).join("");
-  return `<div class="scan-report"><div class="report-head"><div><span class="report-eyebrow">SCAN COMPLETE</span><h3>${esc(report.folder)}</h3></div><span class="scan-badge">${report.files_with_errors ? `${report.files_with_errors} read issues` : "No read issues"}</span></div>
+  return `<div class="scan-report"><div class="report-head"><div><span class="report-eyebrow">Scan complete</span><h3>${esc(report.folder)}</h3></div><span class="scan-badge">${report.files_with_errors ? `${report.files_with_errors} read issues` : "No read issues"}</span></div>
     ${metricTiles([["Files", fmt(report.files_found, 0), `${report.by_format.xls || 0} XLS · ${report.by_format.csv || 0} CSV`], ["Files read", fmt(report.files_read, 0), `${fmt(report.files_with_errors, 0)} errors`], ["Data rows", fmt(report.data_rows, 0), ""], ["Duplicate names", fmt(report.duplicates, 0), ""]])}
     <div class="grid cols-2 report-grids"><div class="card"><div class="card-head"><h3>Signal coverage<span class="sub">Files containing each signal.</span></h3></div><div class="signal-list">${signalRows}</div></div>
       <div class="card"><div class="card-head"><h3>Stop codes<span class="sub">Occurrences of each recorded code.</span></h3>${info("Counted from step results (XLS) or rows (CSV). Combined codes are shown as recorded, not decoded.")}</div><div class="table-wrap"><table class="t"><thead><tr><th>Code</th><th class="num">Count</th></tr></thead><tbody>${codeRows}</tbody></table></div></div></div>
@@ -200,8 +245,8 @@ function bindReportActions(root, report, study) {
   root.querySelector("#mark-data-reviewed")?.addEventListener("click", () => {
     setStudy(study.id, { dataValidated: true });
     study.dataValidated = true;
-    document.querySelectorAll('a[href$="/ingest"]').forEach((a) => {
-      if (!a.querySelector(".tab-check, .side-check")) a.insertAdjacentHTML("beforeend", `<span class="${a.classList.contains("study-tab") ? "tab-check" : "side-check"}">✓</span>`);
+    document.querySelectorAll('a.study-tab[href$="/ingest"]').forEach((a) => {
+      if (!a.querySelector(".tab-check")) a.insertAdjacentHTML("beforeend", '<span class="tab-check">✓</span>');
     });
     root.querySelector("#scan-result").innerHTML = reportHtml(report, study);
     bindReportActions(root, report, study);
@@ -213,7 +258,7 @@ function reviewRecords(id) {
 }
 function validation(body, fleet, study) {
   const records = reviewRecords(study.id);
-  const preset = fleet.tools.some((t) => t.tool_ref === state.tool) ? state.tool : "study";
+  const preset = "study";
   body.innerHTML = `<div class="validation-grid"><form class="card validation-form" id="validation-form"><div class="card-head"><h3>Record a validation</h3></div>
       <label for="review-subject">Subject</label><select id="review-subject" class="sel"><option value="study">Whole study</option>${fleet.tools.map((t) => `<option value="${esc(t.tool_ref)}"${t.tool_ref === preset ? " selected" : ""}>${esc(t.tool_ref)} · ${esc(t.maker)} Ø${esc(t.diameter.toFixed(1))} mm</option>`).join("")}</select>
       <label>Conclusion</label><div class="decision-options"><label><input type="radio" name="decision" value="adequate" required><span><b>Performs well</b><small>Validated</small></span></label><label><input type="radio" name="decision" value="concerns"><span><b>Concerns</b><small>Needs attention</small></span></label><label><input type="radio" name="decision" value="inconclusive"><span><b>Inconclusive</b><small>Needs more data</small></span></label></div>
@@ -221,7 +266,12 @@ function validation(body, fleet, study) {
       <label for="review-notes">Rationale</label><textarea id="review-notes" rows="4" placeholder="Which cycles, trends or outliers informed this decision?"></textarea>
       <div class="form-foot"><span></span><button class="primary-btn" type="submit">Save validation</button></div></form></div>
     <div class="section-head review-history-head"><h2>History</h2><span>${records.length} record${records.length === 1 ? "" : "s"}</span></div>
-    <div class="review-list">${records.length ? records.map(reviewRow).join("") : `<div class="review-empty compact"><b>No validation yet</b></div>`}</div>`;
+    <div class="review-list">${records.length ? records.map((r) => reviewRow(r, true)).join("") : `<div class="review-empty compact"><b>No validation yet</b></div>`}</div>`;
+  body.querySelectorAll("[data-delete-review]").forEach((btn) => confirmButton(btn, () => {
+    const keep = reviewRecords(study.id).filter((r) => r.id !== btn.dataset.deleteReview);
+    try { localStorage.setItem(`setitec.reviews.${study.id}`, JSON.stringify(keep)); } catch {}
+    validation(body, fleet, study);
+  }, "Confirm"));
   body.querySelector("#validation-form").addEventListener("submit", (event) => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -234,7 +284,7 @@ function validation(body, fleet, study) {
     validation(body, fleet, study);
   });
 }
-function reviewRow(r) {
+function reviewRow(r, deletable = false) {
   const labels = { adequate: "Performs well", concerns: "Concerns", inconclusive: "Inconclusive" };
-  return `<article class="review-row"><span class="review-symbol ${r.decision}">${r.decision === "adequate" ? "✓" : r.decision === "concerns" ? "!" : "…"}</span><div class="review-row-main"><div><b>${esc(labels[r.decision] || "Review")}</b><span class="review-subject">${esc(r.subjectLabel || r.subject)}</span></div>${r.notes ? `<p>${esc(r.notes)}</p>` : ""}</div><div class="review-meta">${r.reviewer ? `${esc(r.reviewer)}<br>` : ""}${esc(safeDate(r.date))}</div></article>`;
+  return `<article class="review-row"><span class="review-symbol ${r.decision}">${r.decision === "adequate" ? "✓" : r.decision === "concerns" ? "!" : "…"}</span><div class="review-row-main"><div><b>${esc(labels[r.decision] || "Review")}</b><span class="review-subject">${esc(r.subjectLabel || r.subject)}</span></div>${r.notes ? `<p>${esc(r.notes)}</p>` : ""}</div><div class="review-meta">${r.reviewer ? `${esc(r.reviewer)}<br>` : ""}${esc(safeDate(r.date))}${deletable ? `<br><button class="link-btn danger" data-delete-review="${esc(r.id)}">Delete</button>` : ""}</div></article>`;
 }

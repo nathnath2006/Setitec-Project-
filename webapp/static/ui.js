@@ -4,8 +4,13 @@
 const cache = new Map();
 export async function get(path) {
   if (!cache.has(path)) {
-    cache.set(path, fetch(path).then((r) => {
-      if (!r.ok) throw new Error(`${r.status} ${path}`);
+    cache.set(path, fetch(path).then(async (r) => {
+      if (!r.ok) {
+        const body = await r.json().catch(() => ({}));
+        const err = new Error(body.error || `${r.status} ${path}`);
+        err.status = r.status;
+        throw err;
+      }
       return r.json();
     }));
   }
@@ -281,9 +286,33 @@ export function emptyState(msg) {
   return `<div class="empty-state">${esc(msg)}</div>`;
 }
 
-// ⓘ "How to read" popover (no JS: <details>)
+// ⓘ "How to read" popover: a <details>; one open at a time, closes on outside click / Esc,
+// and flips to the right when it would leave the screen on the left.
 export function info(html, label = "How to read") {
-  return `<details class="info"><summary aria-label="${esc(label)}" title="${esc(label)}">i</summary><div class="info-pop">${html}</div></details>`;
+  return `<details class="info"><summary aria-label="${esc(label)}" title="${esc(label)}">i</summary><div class="info-pop" role="note">${html}</div></details>`;
+}
+const closeInfos = (except) => document.querySelectorAll("details.info[open]").forEach((d) => d !== except && d.removeAttribute("open"));
+document.addEventListener("toggle", (e) => {
+  const d = e.target;
+  if (!(d instanceof HTMLDetailsElement) || !d.classList.contains("info") || !d.open) return;
+  closeInfos(d);
+  const pop = d.querySelector(".info-pop");
+  pop.classList.remove("flip");
+  if (pop.getBoundingClientRect().left < 8) pop.classList.add("flip");
+}, true);
+document.addEventListener("click", (e) => { if (!e.target.closest?.("details.info")) closeInfos(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeInfos(); });
+
+// Two-step destructive button: first click arms it ("Confirm delete"), second click within 4 s runs it.
+export function confirmButton(btn, onConfirm, armedLabel = "Confirm delete") {
+  const label = btn.textContent;
+  let timer = null;
+  btn.addEventListener("click", (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (btn.dataset.armed) { clearTimeout(timer); onConfirm(); return; }
+    btn.dataset.armed = "1"; btn.textContent = armedLabel; btn.classList.add("armed");
+    timer = setTimeout(() => { delete btn.dataset.armed; btn.textContent = label; btn.classList.remove("armed"); }, 4000);
+  });
 }
 
 // ---------- user settings (Settings page) ----------

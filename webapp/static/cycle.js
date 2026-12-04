@@ -20,8 +20,9 @@ const ROWS = [
   { key: "gap", label: "Peck gap", unit: "mm" },
 ];
 
-export async function renderCycle(root, fleet, fileId) {
+export async function renderCycle(root, fleet, fileId, ref) {
   const C = await get(`/api/cycle/${fileId}`);
+  if (ref && C.tool_ref !== ref) { go(cycleHref(C.tool_ref, fileId)); return false; }
   const T = await get(`/api/tool/${C.tool_ref}`);
   const S = T.summary;
   nav = { ref: C.tool_ref, prev: C.prev, next: C.next };
@@ -34,7 +35,7 @@ export async function renderCycle(root, fleet, fileId) {
     <div class="titles">
       <div class="crumbs"><a href="${toolHref(C.tool_ref)}">‹ ${esc(C.tool_ref)}</a> / Cycle ${C.hole_idx}</div>
       <div class="title-row">
-        <h2 class="cycle-title">Cycle ${C.hole_idx} <span class="ink-2" style="font-weight:400">of ${C.n_holes} · <span class="mono" style="font-size:18px">${esc(C.tool_ref)}</span> ${esc(S.maker)} ${diam(S.diameter)}</span></h2>
+        <h2 class="cycle-title">Cycle ${C.hole_idx} <span class="ink-2" style="font-weight:400">of ${C.n_holes} · <span class="mono">${esc(C.tool_ref)}</span> ${esc(S.maker)} ${diam(S.diameter)}</span></h2>
         ${outcomeBadge(C.outcome, true)}
       </div>
       <div class="meta">
@@ -44,9 +45,8 @@ export async function renderCycle(root, fleet, fileId) {
       </div>
     </div>
     <div class="cycle-nav">
-      <a class="btn" href="${C.prev == null ? "#" : cycleHref(C.tool_ref, C.prev)}" aria-disabled="${C.prev == null}">‹ Previous</a>
-      <a class="btn" href="${C.next == null ? "#" : cycleHref(C.tool_ref, C.next)}" aria-disabled="${C.next == null}">Next ›</a>
-      <span class="muted" style="font-size:12px"><kbd>←</kbd> <kbd>→</kbd></span>
+      <a class="btn" href="${C.prev == null ? "#" : cycleHref(C.tool_ref, C.prev)}" aria-disabled="${C.prev == null}" title="Previous cycle (← key)">‹ Previous</a>
+      <a class="btn" href="${C.next == null ? "#" : cycleHref(C.tool_ref, C.next)}" aria-disabled="${C.next == null}" title="Next cycle (→ key)">Next ›</a>
     </div>
   </div>
 
@@ -96,10 +96,13 @@ export async function renderCycle(root, fleet, fileId) {
 
 function drawTrace(app, C) {
   const c = colors();
-  const s = C.series, n = ROWS.length;
+  const s = C.series;
+  // drop rows whose signal is flat zero for this cycle (e.g. peck gap when no pecking)
+  const rows = ROWS.filter((r) => r.key === "depth" || (s[r.key] || []).some((v) => v != null && Math.abs(v) > 1e-6));
+  const n = rows.length;
   const gap = 0.025, h = (1 - gap * (n - 1)) / n;
-  const layout = { height: 760, margin: { l: 4, r: 12, t: 22, b: 4 }, hovermode: "x unified", xaxis: { title: { text: "Time since cycle start (s)" }, anchor: `y${n}`, hoverformat: ".2f" } };
-  const traces = ROWS.map((r, i) => {
+  const layout = { height: 160 * n, margin: { l: 4, r: 12, t: 22, b: 4 }, hovermode: "x unified", xaxis: { title: { text: "Time since cycle start (s)" }, anchor: `y${n}`, hoverformat: ".2f" } };
+  const traces = rows.map((r, i) => {
     const ax = i === 0 ? "" : String(i + 1);
     const y1 = 1 - i * (h + gap);
     layout[`yaxis${ax}`] = { domain: [y1 - h, y1], anchor: "x", title: { text: `${r.label} (${r.unit})`, font: { size: 11 } }, ...(r.key === "depth" ? { autorange: "reversed" } : {}) };

@@ -53,6 +53,51 @@ def rel_change(x, y) -> float:
     return st.trend(x, y)[1]
 
 
+PROGRAM_KEYS = {  # program column -> short label used to describe a change
+    "RPM": "rpm", "Feed (mm/tr)": "feed mm/rev", "Stroke (mm)": "stroke mm", "Gap (mm)": "peck gap mm", "Peck (nb)": "pecks",
+}
+
+
+def program_segments(holes: pd.DataFrame, program: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    """Detect drilling-program changes within each tool.
+
+    A cycle's program = its set-points per step. Returns per cycle: program_id (order of first
+    appearance within the tool) and final_program (same set-points as most of the tool's last cycles),
+    plus per tool the list of cycles where the program differs from the previous cycle.
+    """
+    cols = list(PROGRAM_KEYS)
+    p = program.sort_values(["file_id", "step"])
+    sig = {}
+    for fid, g in p.groupby("file_id"):
+        sig[fid] = tuple((int(r["step"]), *(None if pd.isna(r[c]) else round(float(r[c]), 4) for c in cols))
+                         for _, r in g.iterrows())
+    out, changes = [], {}
+    for ref, h in holes.sort_values("hole_idx").groupby("tool_ref"):
+        sigs = [sig.get(f) for f in h["file_id"]]
+        ids, first = [], {}
+        for sg in sigs:
+            first.setdefault(sg, len(first))
+            ids.append(first[sg])
+        tail = pd.Series(sigs[-max(5, len(sigs) // 10):]).value_counts().index[0]
+        tool_changes = []
+        for i in range(1, len(sigs)):
+            if sigs[i] != sigs[i - 1] and sigs[i] and sigs[i - 1]:
+                a, b = {t[0]: t[1:] for t in sigs[i - 1]}, {t[0]: t[1:] for t in sigs[i]}
+                what = []
+                for step in sorted(set(a) | set(b)):
+                    if step not in a or step not in b:
+                        what.append(f"Step {step} {'added' if step in b else 'removed'}")
+                        continue
+                    for k, label in enumerate(PROGRAM_KEYS.values()):
+                        va, vb = a[step][k], b[step][k]
+                        if va != vb:
+                            what.append(f"Step {step} {label} {va:g} → {vb:g}" if va is not None and vb is not None else f"Step {step} {label} changed")
+                tool_changes.append(dict(hole_idx=int(h["hole_idx"].iloc[i]), what=what))
+        changes[ref] = tool_changes
+        out.append(pd.DataFrame({"file_id": h["file_id"].to_numpy(), "program_id": ids, "final_program": [sg == tail for sg in sigs]}))
+    return pd.concat(out, ignore_index=True), changes
+
+
 def build() -> dict:
     t0 = time.time()
     tools = st.load_tools()
@@ -88,10 +133,16 @@ def build() -> dict:
         return "ko_stop"  # stopped before the last programmed step
 
     hole_feat["outcome"] = [outcome(r) for r in hole_feat.itertuples()]
+    segs, changes = program_segments(hole_feat, program)
+    hole_feat = hole_feat.merge(segs, on="file_id", how="left")
+    hole_feat["final_program"] = hole_feat["final_program"].fillna(True).astype(bool)
+    hole_feat["program_id"] = hole_feat["program_id"].fillna(0).astype(int)
+    step_feat = step_feat.merge(segs, on="file_id", how="left")
+    step_feat["final_program"] = step_feat["final_program"].fillna(True).astype(bool)
 
     print(f"  features ready in {time.time() - t0:.1f} s", flush=True)
     return dict(tools=tools, holes=hole_feat, program=program, step_res=step_res,
-                step_feat=step_feat, profiles=profiles)
+                step_feat=step_feat, profiles=profiles, program_changes=changes)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -149,7 +200,10 @@ class Api:
         t = self.d["tools"].set_index("tool_ref").loc[ref]
         h = self.d["holes"][self.d["holes"]["tool_ref"] == ref]
         ok = h[h["cycle_ok"]]
-        basis = ok if len(ok) >= 5 else h[h["valid"]]  # drift reference set
+        basis = ok if len(ok) >= 5 else h[h["valid"]]  # reference set for medians
+        changes = self.d["program_changes"].get(ref, [])
+        final = basis[basis["final_program"]]
+        drift_set = final if changes and len(final) >= 5 else basis  # drift: same set-points only
         ok_rate = float(h["cycle_ok"].mean())
         outcomes = h["outcome"].value_counts()
         ko_sigs = h.loc[~h["cycle_ok"], "signature"].fillna("none").value_counts()
@@ -168,8 +222,10 @@ class Api:
             energy_mm_med=num(basis["energy_J_per_mm"].median(), 1),
             torque_p95_med=num(basis["torque_p95"].median(), 2),
             drift_basis="ok" if basis is ok else "all",
-            drift_energy=num(rel_change(basis["hole_idx"], basis["energy_J_per_mm"])),
-            drift_torque=num(rel_change(basis["hole_idx"], basis["torque_p95"])),
+            drift_scope="final" if drift_set is final else "all", drift_n=int(len(drift_set)),
+            program_changes=changes,
+            drift_energy=num(rel_change(drift_set["hole_idx"], drift_set["energy_J_per_mm"])),
+            drift_torque=num(rel_change(drift_set["hole_idx"], drift_set["torque_p95"])),
             spark=dict(hole_idx=b["hole_idx"].tolist(), energy=arr(b["energy_J_per_mm"], 1)),
         )
 
@@ -231,12 +287,13 @@ class Api:
         return dict(
             summary=self.summary(ref),
             holes=columns(h, dict(file_id="int", hole_idx="int", date="date", cycle_ok="bool", valid="bool",
+                                  program_id="int", final_program="bool",
                                   outcome="raw", signature="raw", final_code="int", source_file="raw",
                                   cycle_time_s=2, distance_mm=2, energy_J=0, energy_J_per_mm=1,
                                   torque_mean=3, torque_p95=3, thrust_mean=3, thrust_p95=3, gap_max=2)),
             program=steps,
             step_feat=columns(sf.sort_values(["step", "hole_idx"]),
-                              {"file_id": "int", "hole_idx": "int", "step": "int", "cycle_ok": "bool",
+                              {"file_id": "int", "hole_idx": "int", "step": "int", "cycle_ok": "bool", "final_program": "bool",
                                "regime": "raw", "RPM": 0, **{c: 4 for c in kpi_cols}}),
             profiles=dict(depth=grid.tolist(), hole_idx=[int(r) for r in rows], **matrices),
             stop_codes=dict(steps=[int(s) for s in codes.index], codes=[int(c) for c in codes.columns],
@@ -249,9 +306,12 @@ class Api:
         if not refs:
             raise ValueError("Choose at least one tool")
         feats = [f for f in query.get("features", [",".join(DEFAULT_FEATURES)])[0].split(",") if f in FEATURES]
-        z = min(10.0, max(1.5, float(query.get("z", ["3.5"])[0])))
-        kmin = min(6, max(2, int(query.get("kmin", ["2"])[0])))
-        kmax = min(8, max(kmin, int(query.get("kmax", ["4"])[0])))
+        try:
+            z = min(10.0, max(1.5, float(query.get("z", ["3.5"])[0])))
+            kmin = min(6, max(2, int(query.get("kmin", ["2"])[0])))
+            kmax = min(8, max(kmin, int(query.get("kmax", ["4"])[0])))
+        except ValueError:
+            raise ValueError("Invalid analysis settings: reset them in Settings") from None
         return group_analysis(self.d["holes"], refs, feats, z, kmin, kmax)
 
     def cycle(self, file_id: int) -> dict:
@@ -322,7 +382,7 @@ class Handler(SimpleHTTPRequestHandler):
         super().end_headers()
 
     def log_message(self, fmt, *args):  # quieter console
-        if "/api/" in (args[0] if args else ""):
+        if args and isinstance(args[0], str) and "/api/" in args[0]:
             sys.stderr.write("  " + (fmt % args) + "\n")
 
     def send_bytes(self, body: bytes, ctype: str, cacheable: bool = False):
@@ -409,7 +469,7 @@ class Handler(SimpleHTTPRequestHandler):
                 self.cache[path] = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode()
             self.send_bytes(self.cache[path], "application/json")
         except (KeyError, ValueError) as e:
-            self.send_error(HTTPStatus.NOT_FOUND, f"Unknown resource: {e}")
+            self.send_json({"error": f"Not found: {str(e).strip(chr(39))}"}, HTTPStatus.NOT_FOUND)
 
 
 def main():

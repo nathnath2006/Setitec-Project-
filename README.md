@@ -42,9 +42,31 @@ The dashboard opens at `http://127.0.0.1:8050`. To choose another port or keep t
 python webapp/server.py --port 9000 --no-browser
 ```
 
+## Using the workbench
+
+Work is organised in **studies** (kept in the browser). Each study has five tabs:
+
+- **Overview** — every tool by maker and diameter: share of OK/KO cycles, specific-energy trace and drift.
+- **Data review** — scan a folder of Setitec exports (read-only) and check files, signals and stop codes before trusting them.
+- **Individual** — one tool: drilling program, wear trend, depth signature, failures and the cycle log. Click a cycle for its full 100 Hz trace.
+- **Group** — tools of one diameter, one maker or a custom set compared side by side, with cycle outliers and clusters.
+- **Validation** — record a conclusion and rationale per tool or for the whole study.
+
+Every chart has a one-line caption; the ⓘ button explains how it is computed.
+
+How the main numbers are defined:
+
+- **OK cycle** — the controller ended the last programmed step on stop code 2048. Anything else is KO.
+- **Specific energy** — spindle energy (∫ power dt) divided by the depth reached, in J/mm.
+- **Drift** — mean of the last 10 % of OK cycles compared with the first 10 %. When the drilling program (rpm, feed, stroke, peck) changed during a test, drift is computed only on the cycles run with the final program, and the change is marked ⚑.
+- **Group outliers** — robust z-score of each cycle feature against the group's OK cycles (median and MAD). A cycle is an outlier when any |z| exceeds the threshold (3.5 by default). Mixed-diameter groups are scaled by each diameter's median first.
+- **Clusters** — k-means on the same z-scores, k chosen by silhouette; the map is a PCA of those scores.
+
+**Settings** holds the theme, the analysis defaults (z threshold, k range, default grouping) and server connection profiles. The connection test checks DNS, TCP and TLS for real; the built-in *Local demo server* profile reads the local dataset.
+
 ## Project layout
 
-- `webapp/` — local dashboard and folder review
+- `webapp/` — local dashboard: `server.py` (API and static files), `analysis.py` (group outliers and clusters), `connection.py` (server connection test), `ingestion.py` (folder review)
 - `notebooks/` — ingestion, per-tool analysis, and data inspection notebooks
 - `helper.py` — shared data loading and feature calculations
 - `Data/` — local source and generated data; ignored by Git
