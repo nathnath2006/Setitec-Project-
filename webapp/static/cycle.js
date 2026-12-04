@@ -33,7 +33,6 @@ export async function renderCycle(root, fleet, fileId, ref) {
   root.innerHTML = `
   <div class="page-head">
     <div class="titles">
-      <div class="crumbs"><a href="${toolHref(C.tool_ref)}">‹ ${esc(C.tool_ref)}</a> / Cycle ${C.hole_idx}</div>
       <div class="title-row">
         <h2 class="cycle-title">Cycle ${C.hole_idx} <span class="ink-2" style="font-weight:400">of ${C.n_holes} · <span class="mono">${esc(C.tool_ref)}</span> ${esc(S.maker)} ${diam(S.diameter)}</span></h2>
         ${outcomeBadge(C.outcome, true)}

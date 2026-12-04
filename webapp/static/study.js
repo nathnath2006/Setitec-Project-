@@ -1,19 +1,17 @@
-// Study workspace: studies list, study shell (sidebar + tabs) and the Overview / Data review /
-// Validation tabs. Individual and Group tabs are delegated to tool.js / cycle.js / group.js.
-import { esc, fmt, info, confirmButton } from "./ui.js";
+// Studies: the studies list and the study page (stages of the data pipeline, see below), plus the
+// Ingestion and Validation stages. Cleaning and Output live in stages.js; Individual / Group analysis
+// in tool.js, cycle.js and group.js.
+import { get, esc, fmt, pct, info, purge, confirmButton } from "./ui.js";
 import { fleetTiles, matrixHtml } from "./fleet.js";
 import { renderTool } from "./tool.js";
 import { renderCycle } from "./cycle.js";
 import { renderGroup } from "./group.js";
-import { state, go, toolHref } from "./app.js";
+import { renderCleaning, renderOutput, latestDecisions, decisionChip } from "./stages.js";
+import { state, go, toolHref, setRefresh, scrollToY } from "./app.js";
 import { activeServer, serverStatusHtml } from "./settings.js";
 
 const STORE = "setitec.studies";
 const DEFAULT_ID = "showcase-study";
-const TABS = [
-  ["overview", "Overview", "⌂"], ["ingest", "Data review", "⇧"], ["individual", "Individual", "◎"],
-  ["group", "Group", "⊞"], ["validate", "Validation", "✓"],
-];
 const lastReports = new Map();
 
 function studies() {
@@ -91,49 +89,225 @@ export function renderStudyHome(root, fleet) {
 const notFound = (title, text, href, label) =>
   `<div class="review-empty"><b>${esc(title)}</b><p>${esc(text)}</p><a class="quiet-btn" href="${href}">${esc(label)}</a></div>`;
 
-// Returns the draw callback of the tab, or false when it redirected.
-export async function renderStudy(root, fleet, id, tab = "overview", a, b) {
+// ---------------------------------------------------------------------------------------------
+// The study page: one scrolling page that follows the data pipeline.
+//   step bar (sticky, fills as you scroll) · Overview (condenses into the bar) · 01 Ingestion ·
+//   02 Cleaning · 03 Analysis · 04 Output · 05 Validation. Tool and cycle analyses open as their own page.
+export const STAGES = ["overview", "ingestion", "cleaning", "analysis", "output", "validation"];
+const STAGE_META = {
+  ingestion: ["01", "Ingestion", "Bring the raw Setitec exports in and check that they are readable."],
+  cleaning: ["02", "Cleaning", "What the preparation keeps, drops or splits before any analysis."],
+  analysis: ["03", "Analysis", "Each tool on its own, then tools compared inside a group."],
+  output: ["04", "Output", "The results: key findings, ranking per diameter and scorecard."],
+  validation: ["05", "Validation", "Your decision for each tool, with its rationale."],
+};
+const LEGACY_STAGE = { ingest: "ingestion", validate: "validation", group: "analysis", individual: "analysis" };
+let ctx = null; // the study page on screen
+
+const kpiLine = (fleet) => `${fleet.tools.length} tools · ${fmt(fleet.totals.n, 0)} cycles · ${pct(fleet.totals.n_ok / fleet.totals.n, 1)} OK`;
+
+function stepbarHtml(fleet, study, active = null) {
+  const sid = encodeURIComponent(study.id);
+  const order = STAGES.slice(1);
+  const ai = order.indexOf(active);
+  return `<div class="stepbar${active ? " condensed" : ""}" id="stepbar"${active ? ' data-deep="1"' : ""}>
+    <div class="stepbar-row">
+      <a class="stepbar-study" href="#/study/${sid}/overview" title="Back to the overview"><b>${esc(study.name)}</b><span>${kpiLine(fleet)}</span></a>
+      <ol class="steps">${order.map((s, i) => `<li><a class="step${s === active ? " active" : ""}${ai > i ? " done" : ""}" data-stage="${s}" href="#/study/${sid}/${s}">
+        <span class="step-num">${STAGE_META[s][0]}</span><span class="step-label">${STAGE_META[s][1]}</span></a></li>`).join("")}</ol>
+    </div>
+    <div class="stepbar-track"><i id="stepbar-fill"${active ? ` style="transform:scaleX(${(ai + 0.5) / order.length})"` : ""}></i></div>
+  </div>`;
+}
+
+function statusCards(fleet, study, C, records) {
+  const sid = encodeURIComponent(study.id);
+  const decided = latestDecisions(records);
+  const nDecided = fleet.tools.filter((t) => decided.has(t.tool_ref)).length;
+  const cards = {
+    ingestion: [study.dataValidated ? "Reviewed ✓" : "To review", `${fmt(C.totals.files, 0)} files loaded`, study.dataValidated],
+    cleaning: [`${fmt(C.totals.usable, 0)} usable`, `${C.totals.short} dropped · ${C.totals.tools_changed} tools split by program`, true],
+    analysis: [`${fleet.tools.length} tools`, "individual and group analysis", true],
+    output: ["Report ready", "findings · ranking · scorecard", true],
+    validation: [`${nDecided} / ${fleet.tools.length} decided`, decided.has("study") ? "study conclusion recorded" : "no study conclusion yet", nDecided === fleet.tools.length],
+  };
+  return STAGES.slice(1).map((s) => `<a class="status-card${cards[s][2] ? " ok" : ""}" href="#/study/${sid}/${s}">
+    <span class="status-kicker">${STAGE_META[s][0]} ${STAGE_META[s][1]}</span><b>${esc(cards[s][0])}</b><span class="muted">${esc(cards[s][1])}</span></a>`).join("");
+}
+
+function stageHtml(stage, inner = "") {
+  const [num, title, text] = STAGE_META[stage];
+  return `<section class="stage" id="stage-${stage}" data-stage="${stage}">
+    <header class="stage-head reveal"><span class="stage-num">${num}</span><div><h2 class="stage-title">${title}</h2><p>${text}</p></div></header>
+    <div class="stage-body" id="body-${stage}">${inner}</div></section>`;
+}
+
+function pipelineHtml(fleet, study, C) {
+  const records = reviewRecords(study.id);
+  const start = new Date(fleet.totals.start), end = new Date(fleet.totals.end);
+  return `<div class="pipeline">
+    ${stepbarHtml(fleet, study)}
+    <section class="hero" id="stage-overview" data-stage="overview"><div class="hero-inner">
+      <div class="hero-kicker">Study overview</div>
+      <div class="study-heading"><h1 id="study-name">${esc(study.name)}</h1><button class="link-btn" id="rename-study">Rename</button></div>
+      <p class="hero-sub">${esc(study.source)} · tested ${esc(safeDate(start.toISOString()))} → ${esc(safeDate(end.toISOString()))}</p>
+      ${fleetTiles(fleet)}
+      <div class="status-cards" id="status-cards">${statusCards(fleet, study, C, records)}</div>
+    </div></section>
+    ${stageHtml("ingestion")}
+    ${stageHtml("cleaning")}
+    ${stageHtml("analysis", `
+      <div class="sub-block reveal"><div class="section-head"><h2>Individual analysis</h2><p>Click a tool to open its full analysis: wear, depth signature, failures and every cycle.</p>
+        ${info("Bar = share of OK and KO cycles. Trace = specific energy over the tool's life (thin: each cycle, bold: 9-cycle median). Drift = change in specific energy between the first and last 10 % of OK cycles, on the tool's final drilling program. ⚑ = the program changed during the test.")}</div>
+        ${matrixHtml(fleet)}</div>
+      <div class="sub-block" id="group-block"><div class="sub-kicker">Group analysis</div><div id="group-slot"><div class="review-empty compact"><b>Loading the group analysis…</b></div></div></div>`)}
+    ${stageHtml("output")}
+    ${stageHtml("validation")}
+  </div>`;
+}
+
+// Returns { kind, after } or false when it redirected.
+export async function renderStudy(root, fleet, id, stage = "overview", a, b) {
   const study = studyById(id);
   if (!study) {
     root.innerHTML = frame(null, null, notFound("Study not found", "It may have been deleted, or the link is from another browser.", "#/studies", "All studies"));
     return null;
   }
-  if (!TABS.some(([key]) => key === tab)) { go(`#/study/${encodeURIComponent(study.id)}/overview`); return false; }
-  if (tab === "individual" && !a) {
-    const ref = fleet.tools.some((t) => t.tool_ref === state.tool) ? state.tool : fleet.tools[0].tool_ref;
-    go(toolHref(ref)); return false;
-  }
   const sid = encodeURIComponent(study.id);
-  const tabs = TABS.map(([key, label]) => `<a href="#/study/${sid}/${key}" class="study-tab ${tab === key ? "active" : ""}">${label}${key === "ingest" && study.dataValidated ? '<span class="tab-check">✓</span>' : ""}</a>`).join("");
-  root.innerHTML = frame(tab, study, `
-    <div class="study-heading"><h1 id="study-name">${esc(study.name)}</h1><button class="link-btn" id="rename-study">Rename</button></div>
-    <nav class="study-tabs" aria-label="Study sections">${tabs}</nav><div id="study-tab-body"></div>`);
-  bindRename(root, study);
-  const body = root.querySelector("#study-tab-body");
-  try {
-    if (tab === "overview") overview(body, fleet, study);
-    if (tab === "ingest") return ingestion(body, study);
-    if (tab === "individual") {
-      if (!fleet.tools.some((t) => t.tool_ref === a)) {
-        body.innerHTML = notFound(`Tool ${a} not found`, "This dataset has no tool with that reference.", toolHref(fleet.tools[0].tool_ref), "Open the first tool");
-        return null;
-      }
-      state.tool = a;
-      if (b != null) {
-        if (!/^\d+$/.test(b)) { go(toolHref(a)); return false; }
-        state.cycle = +b;
-        return await renderCycle(body, fleet, +b, a);
-      }
-      return await renderTool(body, fleet, a);
+  if (stage === "individual" && a) return deepDive(root, fleet, study, a, b);
+  const target = LEGACY_STAGE[stage] || stage;
+  if (!STAGES.includes(target)) { go(`#/study/${sid}/overview`); return false; }
+  const C = await get("/api/cleaning");
+  root.innerHTML = frame("study", study, pipelineHtml(fleet, study, C));
+  return { kind: "pipeline", after: (app) => mountPipeline(app, fleet, study, C, target) };
+}
+
+function mountPipeline(app, fleet, study, C, target) {
+  const sid = encodeURIComponent(study.id);
+  ctx = { study, fleet, C, sid, groupLoaded: false, groupLoading: null, active: null };
+  bindRename(app, study);
+  ingestion(app.querySelector("#body-ingestion"), study);
+  renderCleaning(app.querySelector("#body-cleaning"), C, fleet);
+  const refreshResults = () => {
+    const records = reviewRecords(study.id);
+    renderOutput(app.querySelector("#body-output"), fleet, study, records);
+    app.querySelector("#status-cards").innerHTML = statusCards(fleet, study, C, records);
+    revealAll(app.querySelector("#body-output"));
+  };
+  ctx.refreshResults = refreshResults;
+  refreshResults();
+  validation(app.querySelector("#body-validation"), fleet, study);
+
+  // Group block: rendered when it comes near the screen, and re-rendered alone on control changes
+  const slot = app.querySelector("#group-slot");
+  const loadGroup = async () => {
+    const my = (ctx.groupToken = (ctx.groupToken || 0) + 1);
+    const tmp = document.createElement("div");
+    try {
+      const draw = await renderGroup(tmp, fleet);
+      if (my !== ctx.groupToken || !slot.isConnected) return;
+      purge(slot);
+      slot.replaceChildren(...tmp.childNodes);
+      draw?.(slot);
+    } catch (e) {
+      slot.innerHTML = notFound("The group analysis could not run", e.message, "#/settings", "Check the analysis settings");
     }
-    if (tab === "group") return await renderGroup(body, fleet);
-    if (tab === "validate") validation(body, fleet, study);
+    ctx.groupLoaded = true;
+  };
+  ctx.loadGroup = () => (ctx.groupLoading ||= loadGroup());
+  setRefresh(loadGroup);
+  new IntersectionObserver((entries, obs) => {
+    if (entries.some((e) => e.isIntersecting)) { obs.disconnect(); ctx.loadGroup(); }
+  }, { rootMargin: "900px 0px" }).observe(app.querySelector("#group-block"));
+
+  observeReveal(app);
+  ctx.active = null;
+  onScroll();
+  if (target === "overview") scrollToY(0, true);
+  else scrollToStage(target, true);
+}
+
+// Fade-and-rise of blocks as they enter the screen
+let revealObs = null;
+function observeReveal(root) {
+  revealObs?.disconnect();
+  revealObs = new IntersectionObserver((entries) => entries.forEach((e) => {
+    if (e.isIntersecting) { e.target.classList.add("in"); revealObs.unobserve(e.target); }
+  }), { rootMargin: "0px 0px -8% 0px" });
+  root.querySelectorAll(".reveal:not(.in)").forEach((el) => revealObs.observe(el));
+}
+const revealAll = (root) => root?.querySelectorAll(".reveal").forEach((el) => el.classList.add("in"));
+
+export async function scrollToStage(stage, immediate = false) {
+  const el = document.getElementById(`stage-${stage}`);
+  if (!el) return;
+  // the group block grows when it loads: load it first when the target is below it
+  if (ctx && !ctx.groupLoaded && STAGES.indexOf(stage) > STAGES.indexOf("analysis")) {
+    if (immediate) revealAll(document.querySelector(".pipeline"));
+    await ctx.loadGroup();
+  }
+  const bar = document.getElementById("stepbar");
+  const y = stage === "overview" ? 0 : el.getBoundingClientRect().top + window.scrollY - (bar?.offsetHeight || 0) + 1;
+  scrollToY(Math.max(0, y), immediate);
+}
+
+// Scroll spy: progress fill, active step, condensed overview, URL kept in sync without re-rendering
+function onScroll() {
+  const bar = document.getElementById("stepbar");
+  if (!bar || bar.dataset.deep || !ctx) return;
+  const barH = bar.offsetHeight, y = window.scrollY;
+  const max = document.documentElement.scrollHeight - innerHeight;
+  document.getElementById("stepbar-fill").style.transform = `scaleX(${max > 0 ? Math.min(1, y / max) : 0})`;
+  const hero = document.getElementById("stage-overview");
+  const hr = hero.getBoundingClientRect();
+  const hp = Math.min(1, Math.max(0, (barH - hr.top) / Math.max(1, hr.height)));
+  hero.style.setProperty("--hp", hp.toFixed(3));
+  bar.classList.toggle("condensed", hr.bottom < barH + 40);
+  let active = "overview";
+  for (const s of STAGES.slice(1)) {
+    const el = document.getElementById(`stage-${s}`);
+    if (el && el.getBoundingClientRect().top - barH - innerHeight * 0.3 <= 0) active = s;
+  }
+  if (max - y < 4) active = "validation";
+  if (active === ctx.active) return;
+  ctx.active = active;
+  const order = STAGES.slice(1), ai = order.indexOf(active);
+  bar.querySelectorAll(".step").forEach((a, i) => { a.classList.toggle("active", i === ai); a.classList.toggle("done", ai > i); });
+  history.replaceState(null, "", `#/study/${ctx.sid}/${active}`);
+}
+addEventListener("scroll", onScroll, { passive: true }); // Lenis drives the native scroll, so this fires either way
+addEventListener("resize", () => { if (ctx) { ctx.active = null; onScroll(); } });
+
+// Tool and cycle analyses: their own page, under the same step bar (Analysis active)
+async function deepDive(root, fleet, study, ref, fileId) {
+  const sid = encodeURIComponent(study.id);
+  ctx = null;
+  let crumbs = `<a href="#/study/${sid}/analysis">Analysis</a><span>›</span>`;
+  if (fileId != null) {
+    if (!/^\d+$/.test(fileId)) { go(toolHref(ref)); return false; }
+    const C = await get(`/api/cycle/${+fileId}`).catch(() => null);
+    crumbs += `<a href="${toolHref(C?.tool_ref || ref)}" class="mono">${esc(C?.tool_ref || ref)}</a><span>›</span><b>Cycle ${C ? C.hole_idx : esc(fileId)}</b>`;
+  } else crumbs += `<b class="mono">${esc(ref)}</b>`;
+  root.innerHTML = frame("study", study, `<div class="pipeline deep">${stepbarHtml(fleet, study, "analysis")}
+    <nav class="deep-crumbs" aria-label="Breadcrumb">${crumbs}</nav><div id="deep-body"></div></div>`);
+  const body = root.querySelector("#deep-body");
+  let after = null;
+  try {
+    if (!fleet.tools.some((t) => t.tool_ref === ref)) {
+      body.innerHTML = notFound(`Tool ${ref} not found`, "This dataset has no tool with that reference.", `#/study/${sid}/analysis`, "Back to analysis");
+    } else if (fileId != null) {
+      state.tool = ref; state.cycle = +fileId;
+      after = await renderCycle(body, fleet, +fileId, ref);
+      if (after === false) return false;
+    } else {
+      state.tool = ref;
+      after = await renderTool(body, fleet, ref);
+    }
   } catch (e) {
     if (e.status !== 404) throw e;
-    const back = tab === "individual" && a ? [toolHref(a), `Back to ${a}`] : [`#/study/${sid}/overview`, "Back to overview"];
-    body.innerHTML = notFound("Not found", b != null ? `No cycle with id ${b} in this dataset.` : e.message, ...back);
+    body.innerHTML = notFound("Not found", fileId != null ? `No cycle with id ${fileId} in this dataset.` : e.message, toolHref(ref), `Back to ${ref}`);
   }
-  return null;
+  return { kind: "other", after };
 }
 
 function bindRename(root, study) {
@@ -157,27 +331,6 @@ function bindRename(root, study) {
     h1.replaceWith(form); btn.hidden = true;
     form.querySelector("input").select();
   });
-}
-
-function overview(body, fleet, study) {
-  const recent = reviewRecords(study.id);
-  const sid = encodeURIComponent(study.id);
-  body.innerHTML = `
-    ${fleetTiles(fleet)}
-    <section>
-      <div class="section-head"><h2>Tools by maker and diameter</h2><p>Click a tool to open its individual analysis.</p>
-        ${info("Bar = share of OK and KO cycles. Trace = specific energy over the tool's life (thin: each cycle, bold: 9-cycle median). Drift = change in specific energy between the first and last 10 % of OK cycles, counted only on cycles run with the tool's final drilling program. ⚑ = the program changed during the test.")}</div>
-      ${matrixHtml(fleet)}
-    </section>
-    <section>
-      <div class="journey-grid">
-        <a class="journey-card" href="#/study/${sid}/ingest"><span class="journey-num">01</span><div><h3>Review the data</h3><p>Scan a folder and check files, signals and stop codes.${study.dataValidated ? " <b>Done ✓</b>" : ""}</p></div><span class="journey-arrow">→</span></a>
-        <a class="journey-card" href="#/study/${sid}/individual"><span class="journey-num">02</span><div><h3>Analyse one tool</h3><p>Wear trend, depth signature, failures and every cycle.</p></div><span class="journey-arrow">→</span></a>
-        <a class="journey-card" href="#/study/${sid}/group"><span class="journey-num">03</span><div><h3>Compare a group</h3><p>Tools of one diameter or maker side by side, clusters and outliers.</p></div><span class="journey-arrow">→</span></a>
-        <a class="journey-card" href="#/study/${sid}/validate"><span class="journey-num">04</span><div><h3>Record your validation</h3><p>Your conclusion and rationale, per tool or for the study.${recent.length ? ` <b>${recent.length} saved</b>` : ""}</p></div><span class="journey-arrow">→</span></a>
-      </div>
-    </section>
-    ${recent.length ? `<section><div class="section-head home-section-head"><h2>Latest validations</h2><a href="#/study/${sid}/validate">View all →</a></div><div class="review-list">${recent.slice(0, 3).map(reviewRow).join("")}</div></section>` : ""}`;
 }
 
 function ingestion(body, study) {
@@ -245,9 +398,7 @@ function bindReportActions(root, report, study) {
   root.querySelector("#mark-data-reviewed")?.addEventListener("click", () => {
     setStudy(study.id, { dataValidated: true });
     study.dataValidated = true;
-    document.querySelectorAll('a.study-tab[href$="/ingest"]').forEach((a) => {
-      if (!a.querySelector(".tab-check")) a.insertAdjacentHTML("beforeend", '<span class="tab-check">✓</span>');
-    });
+    ctx?.refreshResults?.();
     root.querySelector("#scan-result").innerHTML = reportHtml(report, study);
     bindReportActions(root, report, study);
   });
@@ -258,8 +409,13 @@ function reviewRecords(id) {
 }
 function validation(body, fleet, study) {
   const records = reviewRecords(study.id);
-  const preset = "study";
-  body.innerHTML = `<div class="validation-grid"><form class="card validation-form" id="validation-form"><div class="card-head"><h3>Record a validation</h3></div>
+  const preset = body.dataset.subject || "study";
+  const latest = latestDecisions(records);
+  const done = fleet.tools.filter((t) => latest.has(t.tool_ref)).length;
+  body.innerHTML = `<div class="section-head reveal in"><h2>Decision per tool</h2><p>${done} of ${fleet.tools.length} tools decided. Click a tool to record its decision.</p></div>
+    <div class="decision-grid">${[{ tool_ref: "study", label: "Whole study" }, ...fleet.tools].map((t) => `<button class="decision-card${t.tool_ref === preset ? " selected" : ""}" data-subject="${esc(t.tool_ref)}">
+      <span>${t.label ? `<b>${esc(t.label)}</b>` : `<b class="mono">${esc(t.tool_ref)}</b><span class="muted">${esc(t.maker)} Ø${t.diameter.toFixed(1)}</span>`}</span>${decisionChip(latest.get(t.tool_ref))}</button>`).join("")}</div>
+    <div class="validation-grid"><form class="card validation-form" id="validation-form"><div class="card-head"><h3>Record a validation</h3></div>
       <label for="review-subject">Subject</label><select id="review-subject" class="sel"><option value="study">Whole study</option>${fleet.tools.map((t) => `<option value="${esc(t.tool_ref)}"${t.tool_ref === preset ? " selected" : ""}>${esc(t.tool_ref)} · ${esc(t.maker)} Ø${esc(t.diameter.toFixed(1))} mm</option>`).join("")}</select>
       <label>Conclusion</label><div class="decision-options"><label><input type="radio" name="decision" value="adequate" required><span><b>Performs well</b><small>Validated</small></span></label><label><input type="radio" name="decision" value="concerns"><span><b>Concerns</b><small>Needs attention</small></span></label><label><input type="radio" name="decision" value="inconclusive"><span><b>Inconclusive</b><small>Needs more data</small></span></label></div>
       <label for="reviewer-name">Reviewer <span class="muted">optional</span></label><input id="reviewer-name" placeholder="Name">
@@ -271,7 +427,18 @@ function validation(body, fleet, study) {
     const keep = reviewRecords(study.id).filter((r) => r.id !== btn.dataset.deleteReview);
     try { localStorage.setItem(`setitec.reviews.${study.id}`, JSON.stringify(keep)); } catch {}
     validation(body, fleet, study);
+    ctx?.refreshResults?.();
   }, "Confirm"));
+  body.querySelectorAll(".decision-card").forEach((card) => card.addEventListener("click", () => {
+    body.dataset.subject = card.dataset.subject;
+    body.querySelectorAll(".decision-card").forEach((c) => c.classList.toggle("selected", c === card));
+    body.querySelector("#review-subject").value = card.dataset.subject;
+    body.querySelector("input[name=decision]").focus({ preventScroll: true });
+  }));
+  body.querySelector("#review-subject").addEventListener("change", (e) => {
+    body.dataset.subject = e.target.value;
+    body.querySelectorAll(".decision-card").forEach((c) => c.classList.toggle("selected", c.dataset.subject === e.target.value));
+  });
   body.querySelector("#validation-form").addEventListener("submit", (event) => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -282,6 +449,7 @@ function validation(body, fleet, study) {
       decision, reviewer: form.querySelector("#reviewer-name").value.trim(), notes: form.querySelector("#review-notes").value.trim(), date: new Date().toISOString() };
     try { localStorage.setItem(`setitec.reviews.${study.id}`, JSON.stringify([record, ...reviewRecords(study.id)])); } catch {}
     validation(body, fleet, study);
+    ctx?.refreshResults?.();
   });
 }
 function reviewRow(r, deletable = false) {
