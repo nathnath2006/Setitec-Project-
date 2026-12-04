@@ -44,15 +44,16 @@ python webapp/server.py --port 9000 --no-browser
 
 ## Using the workbench
 
-Work is organised in **studies** (kept in the browser). Each study has five tabs:
+Work is organised in **studies** (kept in the browser). A study is one scrolling page that follows the data pipeline; the bar at the top shows where you are and jumps to any stage:
 
-- **Overview** — every tool by maker and diameter: share of OK/KO cycles, specific-energy trace and drift.
-- **Data review** — scan a folder of Setitec exports (read-only) and check files, signals and stop codes before trusting them.
-- **Individual** — one tool: drilling program, wear trend, depth signature, failures and the cycle log. Click a cycle for its full 100 Hz trace.
-- **Group** — tools of one diameter, one maker or a custom set compared side by side, with cycle outliers and clusters.
-- **Validation** — record a conclusion and rationale per tool or for the whole study.
+- **Overview** — the campaign at a glance and the status of each stage. It condenses into the top bar as you scroll.
+- **01 Ingestion** — scan a folder of Setitec exports (read-only) and check files, signals and stop codes before trusting them.
+- **02 Cleaning** — what the preparation keeps, drops or splits: short recordings, peck retracts, KO cycles, program changes, per tool.
+- **03 Analysis** — the maker × diameter matrix (click a tool for its full page: wear, depth signature, failures, every cycle at 100 Hz) and the group analysis (outliers and clusters).
+- **04 Output** — key findings, ranking per diameter and a scorecard, exportable as CSV or printable as PDF.
+- **05 Validation** — a decision and rationale per tool or for the whole study.
 
-Every chart has a one-line caption; the ⓘ button explains how it is computed.
+Every chart has a one-line caption; the ⓘ button explains how it is computed. Smooth scrolling uses [Lenis](https://github.com/darkroomengineering/lenis) (MIT, vendored in `webapp/static/vendor/`) and is turned off when the system asks for reduced motion.
 
 How the main numbers are defined:
 

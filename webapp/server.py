@@ -300,6 +300,31 @@ class Api:
                             counts=codes.to_numpy().tolist()),
         )
 
+    def cleaning(self) -> dict:
+        """What the preparation keeps, drops or splits, per tool (Cleaning stage)."""
+        h = self.d["holes"]
+        rows = []
+        for ref in self.d["tools"]["tool_ref"]:
+            t = h[h["tool_ref"] == ref]
+            v = t[t["valid"]]
+            incomplete = v[DEFAULT_FEATURES].isna().any(axis=1)
+            ok = v[v["cycle_ok"]]
+            final = v[v["final_program"]]
+            rows.append(dict(
+                tool_ref=ref, files=int(len(t)), usable=int(len(v)), short=int((~t["valid"]).sum()),
+                incomplete=int(incomplete.sum()), ok=int(len(ok)),
+                ko_end=int((v["outcome"] == "ko_end").sum()), ko_stop=int((v["outcome"] == "ko_stop").sum()),
+                programs=int(t["program_id"].nunique()), changes=len(self.d["program_changes"].get(ref, [])),
+                final_program=int(len(final)), reference="ok" if len(ok) >= 5 else "all",
+            ))
+        tot = lambda k: sum(r[k] for r in rows)
+        return dict(
+            tools=rows, min_samples=st.MIN_SAMPLES, depth_bin_mm=0.1,
+            totals=dict(files=tot("files"), usable=tot("usable"), short=tot("short"), incomplete=tot("incomplete"),
+                        ok=tot("ok"), ko_end=tot("ko_end"), ko_stop=tot("ko_stop"),
+                        tools_changed=sum(1 for r in rows if r["changes"]), tools_all_ref=sum(1 for r in rows if r["reference"] == "all")),
+        )
+
     def group(self, query: dict) -> dict:
         known = set(self.d["tools"]["tool_ref"])
         refs = [r for r in query.get("tools", [""])[0].split(",") if r in known]
@@ -460,6 +485,8 @@ class Handler(SimpleHTTPRequestHandler):
             if path not in self.cache:
                 if parts == ["fleet"]:
                     payload = self.api.fleet()
+                elif parts == ["cleaning"]:
+                    payload = self.api.cleaning()
                 elif len(parts) == 2 and parts[0] == "tool":
                     payload = self.api.tool(parts[1])
                 elif len(parts) == 2 and parts[0] == "cycle":
