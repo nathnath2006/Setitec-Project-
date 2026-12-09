@@ -15,6 +15,7 @@ import json
 import math
 import mimetypes
 import sys
+import threading
 import time
 from functools import lru_cache
 from http import HTTPStatus
@@ -32,6 +33,7 @@ import helper as st  # noqa: E402
 from analysis import DEFAULT_FEATURES, FEATURES, group_analysis  # noqa: E402
 from connection import test_demo, test_remote  # noqa: E402
 from ingestion import scan_folder  # noqa: E402
+import cleaning as cl  # noqa: E402
 
 STATIC = HERE / "static"
 PLOTLY_JS = Path(__import__("plotly").__file__).parent / "package_data" / "plotly.min.js"
@@ -98,21 +100,35 @@ def program_segments(holes: pd.DataFrame, program: pd.DataFrame) -> tuple[pd.Dat
     return pd.concat(out, ignore_index=True), changes
 
 
-def build() -> dict:
-    t0 = time.time()
+def load_raw(tool_refs: list[str] | None = None) -> dict:
+    """Raw tables (one tool, or all), before any cleaning."""
     tools = st.load_tools()
     holes = st.load_holes()
     program = st.load_program()
     program["regime"] = program["regime"].map(REGIME_EN)
     step_res = st.load_step_results()
+    if tool_refs is not None:
+        holes = holes[holes["tool_ref"].isin(tool_refs)]
+        program = program[program["file_id"].isin(holes["file_id"])]
+        step_res = step_res[step_res["file_id"].isin(holes["file_id"])]
+    return dict(tools=tools, holes=holes, program=program, step_res=step_res, series=st.load_series(tool_refs))
 
-    series = st.load_series()
-    valid = st.valid_files(holes, series)
-    series = series[series["file_id"].isin(valid)]
-    hole_feat = st.hole_features(series, holes)
-    step_feat = st.hole_step_features(series, holes, program)
-    profiles = st.depth_profiles(series)
-    del series
+
+def prepare(raw: dict, recipe=None, light: bool = False) -> dict:
+    """Run a cleaning recipe on raw tables -> features the API serves. light: hole table only (preview)."""
+    t0 = time.time()
+    recipe = cl.normalize(recipe)
+    holes, program, step_res = raw["holes"], raw["program"], raw["step_res"]
+    series, log = cl.clean_signals(raw["series"], recipe)
+
+    short = cl.step(recipe, "short_recordings")
+    counts = series.groupby("file_id").size()
+    valid = set(counts[counts >= (short["min_samples"] if short else 1)].index) & set(holes["file_id"])
+    s = series[series["file_id"].isin(valid)]
+    hole_feat = st.hole_features(s, holes)
+    step_feat = None if light else st.hole_step_features(s, holes, program)
+    profiles = None if light else st.depth_profiles(s)
+    del s, series
 
     # Stop-code signature of each cycle: codes of its steps in order, e.g. "4-2048-1-1024"
     sr = step_res.sort_values(["file_id", "step"])
@@ -137,12 +153,33 @@ def build() -> dict:
     hole_feat = hole_feat.merge(segs, on="file_id", how="left")
     hole_feat["final_program"] = hole_feat["final_program"].fillna(True).astype(bool)
     hole_feat["program_id"] = hole_feat["program_id"].fillna(0).astype(int)
-    step_feat = step_feat.merge(segs, on="file_id", how="left")
-    step_feat["final_program"] = step_feat["final_program"].fillna(True).astype(bool)
 
-    print(f"  features ready in {time.time() - t0:.1f} s", flush=True)
-    return dict(tools=tools, holes=hole_feat, program=program, step_res=step_res,
-                step_feat=step_feat, profiles=profiles, program_changes=changes)
+    # Cycle-level processors (+ removal of short recordings when asked)
+    removed = set()
+    n_short = int((~hole_feat["valid"]).sum())
+    if short:
+        log["short_recordings"] = dict(rows=n_short)
+        if short["action"] == "remove":
+            removed |= set(hole_feat.loc[~hole_feat["valid"], "file_id"])
+            hole_feat = hole_feat[hole_feat["valid"]]
+            log["short_recordings"]["rows_removed"] = n_short
+    hole_feat, clog, rem = cl.clean_cycles(hole_feat, recipe)
+    log.update(clog)
+    removed |= rem
+    hole_feat = hole_feat.reset_index(drop=True)
+    if not light:
+        step_feat = step_feat[~step_feat["file_id"].isin(removed)].merge(segs, on="file_id", how="left")
+        step_feat["final_program"] = step_feat["final_program"].fillna(True).astype(bool)
+        profiles = profiles[~profiles["file_id"].isin(removed)]
+        print(f"  features ready in {time.time() - t0:.1f} s (recipe {cl.key(recipe)})", flush=True)
+    return dict(tools=raw["tools"], holes=hole_feat, program=program, step_res=step_res,
+                step_feat=step_feat, profiles=profiles, program_changes=changes,
+                recipe=recipe, recipe_key=cl.key(recipe), log=log, options=cl.options(recipe),
+                files_per_tool=holes.groupby("tool_ref").size().to_dict(), removed=removed)
+
+
+def build(recipe=None) -> dict:
+    return prepare(load_raw(), recipe)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -200,10 +237,12 @@ class Api:
         t = self.d["tools"].set_index("tool_ref").loc[ref]
         h = self.d["holes"][self.d["holes"]["tool_ref"] == ref]
         ok = h[h["cycle_ok"]]
-        basis = ok if len(ok) >= 5 else h[h["valid"]]  # reference set for medians
+        opt = self.d["options"]
+        basis = ok if len(ok) >= opt["min_ok"] else h[h["valid"]]  # reference set for medians
         changes = self.d["program_changes"].get(ref, [])
         final = basis[basis["final_program"]]
-        drift_set = final if changes and len(final) >= 5 else basis  # drift: same set-points only
+        # drift: same set-points only, unless the recipe says otherwise
+        drift_set = final if changes and len(final) >= 5 and not opt["drift_all"] else basis
         ok_rate = float(h["cycle_ok"].mean())
         outcomes = h["outcome"].value_counts()
         ko_sigs = h.loc[~h["cycle_ok"], "signature"].fillna("none").value_counts()
@@ -232,17 +271,24 @@ class Api:
     def fleet(self) -> dict:
         h = self.d["holes"]
         return dict(
-            tools=[self.summary(r) for r in self.d["tools"]["tool_ref"]],
+            tools=[self.summary(r) for r in self.present()],
             totals=dict(n=int(len(h)), n_ok=int(h["cycle_ok"].sum()),
                         start=h["date"].min().strftime("%Y-%m-%dT%H:%M:%S"),
                         end=h["date"].max().strftime("%Y-%m-%dT%H:%M:%S")),
             normal_end_code=NORMAL_END_CODE,
             signals={k: dict(label=v[1], unit=v[2]) for k, v in SIGNALS.items()},
+            recipe_key=self.d["recipe_key"], default_key=cl.key(cl.default_recipe()),
+            removed_tools=[r for r in self.d["tools"]["tool_ref"] if r not in set(self.present())],
         )
+
+    def present(self) -> list[str]:
+        """Tools that still have cycles after cleaning (a recipe can remove every cycle of a tool)."""
+        have = set(self.d["holes"]["tool_ref"])
+        return [r for r in self.d["tools"]["tool_ref"] if r in have]
 
     def tool(self, ref: str) -> dict:
         d = self.d
-        if ref not in set(d["tools"]["tool_ref"]):
+        if ref not in set(self.present()):
             raise KeyError(ref)
         h = d["holes"][d["holes"]["tool_ref"] == ref].sort_values("hole_idx")
         prog = d["program"][d["program"]["tool_ref"] == ref]
@@ -301,29 +347,82 @@ class Api:
         )
 
     def cleaning(self) -> dict:
-        """What the preparation keeps, drops or splits, per tool (Cleaning stage)."""
+        """The recipe on screen and what it kept, removed, imputed or split, per tool (Cleaning stage)."""
         h = self.d["holes"]
+        opt = self.d["options"]
         rows = []
         for ref in self.d["tools"]["tool_ref"]:
             t = h[h["tool_ref"] == ref]
             v = t[t["valid"]]
             incomplete = v[DEFAULT_FEATURES].isna().any(axis=1)
             ok = v[v["cycle_ok"]]
-            final = v[v["final_program"]]
+            files = int(self.d["files_per_tool"].get(ref, 0))
             rows.append(dict(
-                tool_ref=ref, files=int(len(t)), usable=int(len(v)), short=int((~t["valid"]).sum()),
-                incomplete=int(incomplete.sum()), ok=int(len(ok)),
+                tool_ref=ref, files=files, removed=files - int(len(t)), kept=int(len(t)), usable=int(len(v)),
+                short=int((~t["valid"]).sum()), incomplete=int(incomplete.sum()),
+                imputed=int((t["imputed"] != "").sum()), clipped=int((t["clipped"] != "").sum()), ok=int(len(ok)),
                 ko_end=int((v["outcome"] == "ko_end").sum()), ko_stop=int((v["outcome"] == "ko_stop").sum()),
                 programs=int(t["program_id"].nunique()), changes=len(self.d["program_changes"].get(ref, [])),
-                final_program=int(len(final)), reference="ok" if len(ok) >= 5 else "all",
+                final_program=int(t["final_program"].sum()),
+                reference="none" if t.empty else "ok" if len(ok) >= opt["min_ok"] else "all",
             ))
         tot = lambda k: sum(r[k] for r in rows)
         return dict(
-            tools=rows, min_samples=st.MIN_SAMPLES, depth_bin_mm=0.1,
-            totals=dict(files=tot("files"), usable=tot("usable"), short=tot("short"), incomplete=tot("incomplete"),
+            tools=rows, depth_bin_mm=0.1,
+            recipe=self.d["recipe"], recipe_key=self.d["recipe_key"], default_key=cl.key(cl.default_recipe()),
+            default_recipe=cl.default_recipe(), log=self.d["log"], spec=cl.STEPS,
+            totals=dict(files=tot("files"), removed=tot("removed"), kept=tot("kept"), usable=tot("usable"),
+                        short=tot("short"), incomplete=tot("incomplete"), imputed=tot("imputed"), clipped=tot("clipped"),
                         ok=tot("ok"), ko_end=tot("ko_end"), ko_stop=tot("ko_stop"),
-                        tools_changed=sum(1 for r in rows if r["changes"]), tools_all_ref=sum(1 for r in rows if r["reference"] == "all")),
+                        tools_changed=sum(1 for r in rows if r["changes"]), tools_all_ref=sum(1 for r in rows if r["reference"] == "all"),
+                        tools_empty=sum(1 for r in rows if not r["kept"])),
         )
+
+    PREVIEW_COLS = ["n_samples", "torque_p95", "thrust_p95", "torque_mean", "energy_J_per_mm", "cycle_time_s", "gap_max"]
+
+    def preview(self, ref: str, recipe) -> dict:
+        """Dataiku-style preview on a sample (one tool): the recipe output next to the untouched data."""
+        if ref not in set(self.d["tools"]["tool_ref"]):
+            raise ValueError("Unknown tool")
+        recipe = cl.normalize(recipe)
+        raw = raw_tool(ref)
+        base = prepare(raw, [], light=True)["holes"].set_index("file_id")
+        res = prepare(raw, recipe, light=True)
+        out = res["holes"].set_index("file_id")
+        cols = self.PREVIEW_COLS
+        rows, stats = [], {c: dict(missing=0, modified=0, values=[]) for c in cols}
+        for fid, b in base.sort_values("hole_idx").iterrows():
+            if fid not in out.index:
+                rows.append(dict(file_id=int(fid), hole_idx=int(b["hole_idx"]), outcome=b["outcome"], program=int(b["program_id"]) + 1,
+                                 final=bool(b["final_program"]), status="removed", values=[num(b[c], 3) for c in cols], changed=[]))
+                continue
+            o = out.loc[fid]
+            changed = []
+            for c in cols:
+                x, y = b[c], o[c]
+                diff = (pd.isna(x) != pd.isna(y)) or (pd.notna(x) and pd.notna(y) and abs(float(x) - float(y)) > 1e-6 * max(1.0, abs(float(x))))
+                if diff:
+                    changed.append(c)
+                    stats[c]["modified"] += 1
+                if pd.isna(y):
+                    stats[c]["missing"] += 1
+                else:
+                    stats[c]["values"].append(float(y))
+            rows.append(dict(file_id=int(fid), hole_idx=int(o["hole_idx"]), outcome=o["outcome"], program=int(o["program_id"]) + 1,
+                             final=bool(o["final_program"]), status="kept" if o["valid"] else "excluded",
+                             values=[num(o[c], 3) for c in cols], before=[num(b[c], 3) for c in changed], changed=changed))
+        kept = sum(1 for r in rows if r["status"] != "removed")
+        columns = []
+        for c in cols:
+            v = np.array(stats[c]["values"])
+            columns.append(dict(key=c, label=COL_LABELS[c][0], unit=COL_LABELS[c][1], kept=kept,
+                                missing=stats[c]["missing"], modified=stats[c]["modified"],
+                                min=num(v.min(), 3) if len(v) else None, median=num(np.median(v), 3) if len(v) else None,
+                                max=num(v.max(), 3) if len(v) else None,
+                                hist=np.histogram(v, bins=12)[0].tolist() if len(v) else []))
+        return dict(tool_ref=ref, n=len(rows), kept=kept, removed=len(rows) - kept,
+                    excluded=sum(1 for r in rows if r["status"] == "excluded"), log=res["log"],
+                    recipe_key=res["recipe_key"], columns=columns, rows=rows)
 
     def group(self, query: dict) -> dict:
         known = set(self.d["tools"]["tool_ref"])
@@ -347,7 +446,7 @@ class Api:
         hrow = hrow.iloc[0]
         ref = hrow["tool_ref"]
         s = tool_series(ref)
-        s = s[s["file_id"] == file_id]
+        s, _ = cl.clean_signals(s[s["file_id"] == file_id], d["recipe"])  # the cycle as the recipe cleaned it
         siblings = d["holes"][d["holes"]["tool_ref"] == ref].sort_values("hole_idx")
         ids = siblings["file_id"].tolist()
         i = ids.index(file_id)
@@ -386,6 +485,18 @@ class Api:
 @lru_cache(maxsize=3)
 def tool_series(ref: str) -> pd.DataFrame:
     return st.load_series([ref])
+
+
+@lru_cache(maxsize=2)
+def raw_tool(ref: str) -> dict:
+    return load_raw([ref])
+
+
+COL_LABELS = {
+    "n_samples": ("Samples", ""), "torque_p95": ("Torque P95", "A"), "thrust_p95": ("Thrust P95", "A"),
+    "torque_mean": ("Mean torque", "A"), "energy_J_per_mm": ("Specific energy", "J/mm"),
+    "cycle_time_s": ("Cycle time", "s"), "gap_max": ("Max peck gap", "mm"),
+}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -435,16 +546,20 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if path not in ("/api/ingest/scan", "/api/connection/test"):
+        if path not in ("/api/ingest/scan", "/api/connection/test", "/api/recipe/preview", "/api/recipe/run"):
             return self.send_error(HTTPStatus.NOT_FOUND, "Unknown resource")
         if self.client_address[0] not in {"127.0.0.1", "::1"}:
             return self.send_error(HTTPStatus.FORBIDDEN, "Only available from this computer")
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if length > 16_384:
+            if length > 65_536:
                 raise ValueError("Request is too large")
             body = json.loads(self.rfile.read(length) or b"{}")
-            if path == "/api/ingest/scan":
+            if path == "/api/recipe/preview":
+                payload = self.api.preview(str(body.get("tool", "")), body.get("recipe"))
+            elif path == "/api/recipe/run":
+                payload = self.run_recipe(body.get("recipe"))
+            elif path == "/api/ingest/scan":
                 folder = str(body.get("folder", "")).strip()
                 if not folder:
                     raise ValueError("Enter a folder path to scan")
@@ -457,6 +572,24 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_json(payload)
         except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
             self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+
+    run_lock = threading.Lock()
+
+    def run_recipe(self, recipe) -> dict:
+        """Rebuild the whole dataset with a recipe, then swap it in (requests keep the old one meanwhile)."""
+        recipe = cl.normalize(recipe)
+        if cl.key(recipe) == Handler.api.d["recipe_key"]:
+            return dict(recipe_key=Handler.api.d["recipe_key"], log=Handler.api.d["log"], seconds=0, unchanged=True)
+        if not Handler.run_lock.acquire(blocking=False):
+            raise ValueError("A recipe is already running, try again in a few seconds")
+        try:
+            t0 = time.time()
+            data = build(recipe)
+            Handler.api = Api(data)
+            Handler.cache = {}
+            return dict(recipe_key=data["recipe_key"], log=data["log"], seconds=round(time.time() - t0, 1), unchanged=False)
+        finally:
+            Handler.run_lock.release()
 
     def send_json(self, payload, status=HTTPStatus.OK):
         if status != HTTPStatus.OK:
