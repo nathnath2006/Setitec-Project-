@@ -1,18 +1,24 @@
 // Studies: the studies list and the study page (stages of the data pipeline, see below), plus the
 // Ingestion and Validation stages. Cleaning and Output live in stages.js; Individual / Group analysis
 // in tool.js, cycle.js and group.js.
-import { get, esc, fmt, pct, info, purge, confirmButton } from "./ui.js";
+import { get, post, clearCache, esc, fmt, pct, info, purge, confirmButton } from "./ui.js";
 import { fleetTiles, matrixHtml } from "./fleet.js";
 import { renderTool } from "./tool.js";
 import { renderCycle } from "./cycle.js";
 import { renderGroup } from "./group.js";
-import { renderCleaning, renderOutput, latestDecisions, decisionChip } from "./stages.js";
-import { state, go, toolHref, setRefresh, scrollToY } from "./app.js";
+import { renderOutput, latestDecisions, decisionChip } from "./stages.js";
+import { renderCleaning } from "./recipe.js";
+import { state, go, toolHref, setRefresh, scrollToY, reload, lenis } from "./app.js";
 import { activeServer, serverStatusHtml } from "./settings.js";
+import { session, signOut } from "./signin.js";
+
+// Sign out from the sidebar (delegated: the sidebar is re-rendered with every page)
+document.addEventListener("click", (e) => { if (e.target.closest?.("[data-signout]")) signOut(); });
 
 const STORE = "setitec.studies";
 const DEFAULT_ID = "showcase-study";
 const lastReports = new Map();
+const runMessages = new Map(); // "recipe applied" note shown once after a run
 
 function studies() {
   try {
@@ -38,6 +44,7 @@ function metricTiles(items) {
 }
 
 export function sidebar(active, study = null) {
+  const me = session();
   const list = studies().slice(0, 8).map((s) => `<a class="side-study ${study?.id === s.id ? "active" : ""}" href="#/study/${encodeURIComponent(s.id)}/overview" title="${esc(s.name)}"><span class="study-dot"></span><span>${esc(s.name)}</span></a>`).join("");
   return `<aside class="side-nav">
     <a class="brand" href="#/studies"><b>SETITEC</b><span>Performance workbench</span></a>
@@ -45,7 +52,8 @@ export function sidebar(active, study = null) {
     <div class="side-studies">${list}</div>
     <div class="side-spacer"></div>
     <a class="side-link ${active === "settings" ? "active" : ""}" href="#/settings"><span class="side-icon">⚙</span>Settings</a>
-    <div class="side-user"><span class="avatar">N</span><span><b>Nathan</b><small>${serverStatusHtml(activeServer(), true)}</small></span></div>
+    <div class="side-user"><span class="avatar">${esc((me?.name || "?")[0])}</span><span><b>${esc(me?.name || "Guest")}</b><small>${serverStatusHtml(activeServer(), true)}</small></span>
+      <button class="sign-out" data-signout title="Sign out ${esc(me?.email || "")}" aria-label="Sign out"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg></button></div>
   </aside>`;
 }
 export function lastStudy() {
@@ -126,7 +134,8 @@ function statusCards(fleet, study, C, records) {
   const nDecided = fleet.tools.filter((t) => decided.has(t.tool_ref)).length;
   const cards = {
     ingestion: [study.dataValidated ? "Reviewed ✓" : "To review", `${fmt(C.totals.files, 0)} files loaded`, study.dataValidated],
-    cleaning: [`${fmt(C.totals.usable, 0)} usable`, `${C.totals.short} dropped · ${C.totals.tools_changed} tools split by program`, true],
+    cleaning: [`${fmt(C.totals.usable, 0)} usable`, [C.recipe_key === C.default_key ? "default recipe" : `${C.recipe.filter((s) => s.enabled).length} steps`,
+      C.totals.removed ? `${C.totals.removed} removed` : "", C.totals.imputed ? `${C.totals.imputed} imputed` : "", C.totals.clipped ? `${C.totals.clipped} clipped` : ""].filter(Boolean).join(" · "), true],
     analysis: [`${fleet.tools.length} tools`, "individual and group analysis", true],
     output: ["Report ready", "findings · ranking · scorecard", true],
     validation: [`${nDecided} / ${fleet.tools.length} decided`, decided.has("study") ? "study conclusion recorded" : "no study conclusion yet", nDecided === fleet.tools.length],
@@ -174,6 +183,13 @@ export async function renderStudy(root, fleet, id, stage = "overview", a, b) {
     return null;
   }
   const sid = encodeURIComponent(study.id);
+  // Each study has its own cleaning recipe: make sure the server serves the data it produces
+  const wanted = study.recipeKey || fleet.default_key;
+  if (wanted !== fleet.recipe_key) {
+    await post("/api/recipe/run", { recipe: study.recipe || null });
+    clearCache();
+    fleet = await get("/api/fleet");
+  }
   if (stage === "individual" && a) return deepDive(root, fleet, study, a, b);
   const target = LEGACY_STAGE[stage] || stage;
   if (!STAGES.includes(target)) { go(`#/study/${sid}/overview`); return false; }
@@ -187,7 +203,20 @@ function mountPipeline(app, fleet, study, C, target) {
   ctx = { study, fleet, C, sid, groupLoaded: false, groupLoading: null, active: null };
   bindRename(app, study);
   ingestion(app.querySelector("#body-ingestion"), study);
-  renderCleaning(app.querySelector("#body-cleaning"), C, fleet);
+  renderCleaning(app.querySelector("#body-cleaning"), C, fleet, {
+    draft: study.draft || null,
+    message: (() => { const m = runMessages.get(study.id); runMessages.delete(study.id); return m; })(),
+    saveDraft: (r) => setStudy(study.id, { draft: r }),
+    run: async (r) => {
+      const res = await post("/api/recipe/run", { recipe: r });
+      const isDefault = res.recipe_key === fleet.default_key;
+      setStudy(study.id, { recipe: isDefault ? null : r, recipeKey: isDefault ? null : res.recipe_key, draft: null });
+      runMessages.set(study.id, res.unchanged ? "Already applied." : `Applied to the full dataset in ${fmt(res.seconds, 1)} s. Every stage below now uses it.`);
+      clearCache();
+      history.replaceState(null, "", `#/study/${sid}/cleaning`);
+      reload();
+    },
+  });
   const refreshResults = () => {
     const records = reviewRecords(study.id);
     renderOutput(app.querySelector("#body-output"), fleet, study, records);
@@ -221,6 +250,7 @@ function mountPipeline(app, fleet, study, C, target) {
   }, { rootMargin: "900px 0px" }).observe(app.querySelector("#group-block"));
 
   observeReveal(app);
+  bindScroll();
   ctx.active = null;
   onScroll();
   if (target === "overview") scrollToY(0, true);
@@ -252,31 +282,50 @@ export async function scrollToStage(stage, immediate = false) {
 }
 
 // Scroll spy: progress fill, active step, condensed overview, URL kept in sync without re-rendering
+// Scroll-linked effects (progress fill, hero fade, condensed bar, active step). They run in the same
+// frame as Lenis moves the page (lenis.on("scroll")), otherwise they trail one frame behind and the
+// hero and the bar jitter. All layout reads come first, then the writes, so the browser lays out once.
+let urlTimer = null;
 function onScroll() {
   const bar = document.getElementById("stepbar");
   if (!bar || bar.dataset.deep || !ctx) return;
+  // reads
   const barH = bar.offsetHeight, y = window.scrollY;
   const max = document.documentElement.scrollHeight - innerHeight;
-  document.getElementById("stepbar-fill").style.transform = `scaleX(${max > 0 ? Math.min(1, y / max) : 0})`;
   const hero = document.getElementById("stage-overview");
   const hr = hero.getBoundingClientRect();
-  const hp = Math.min(1, Math.max(0, (barH - hr.top) / Math.max(1, hr.height)));
-  hero.style.setProperty("--hp", hp.toFixed(3));
-  bar.classList.toggle("condensed", hr.bottom < barH + 40);
   let active = "overview";
   for (const s of STAGES.slice(1)) {
     const el = document.getElementById(`stage-${s}`);
     if (el && el.getBoundingClientRect().top - barH - innerHeight * 0.3 <= 0) active = s;
   }
   if (max - y < 4) active = "validation";
+  // writes
+  document.getElementById("stepbar-fill").style.transform = `scaleX(${max > 0 ? Math.min(1, y / max).toFixed(4) : 0})`;
+  const hp = Math.min(1, Math.max(0, (barH - hr.top) / Math.max(1, hr.height)));
+  hero.style.setProperty("--hp", hp.toFixed(3));
+  const condensed = hr.bottom < barH + 40;
+  if (bar.classList.contains("condensed") !== condensed) bar.classList.toggle("condensed", condensed);
   if (active === ctx.active) return;
   ctx.active = active;
   const order = STAGES.slice(1), ai = order.indexOf(active);
   bar.querySelectorAll(".step").forEach((a, i) => { a.classList.toggle("active", i === ai); a.classList.toggle("done", ai > i); });
-  history.replaceState(null, "", `#/study/${ctx.sid}/${active}`);
+  // the address follows the stage, but only once the scroll settles (replaceState mid-scroll stutters in Safari)
+  const sid = ctx.sid;
+  clearTimeout(urlTimer);
+  urlTimer = setTimeout(() => { if (ctx?.sid === sid && ctx.active === active) history.replaceState(null, "", `#/study/${sid}/${active}`); }, 180);
 }
-addEventListener("scroll", onScroll, { passive: true }); // Lenis drives the native scroll, so this fires either way
-addEventListener("resize", () => { if (ctx) { ctx.active = null; onScroll(); } });
+let scrollBound = false;
+function bindScroll() { // called at mount time, once app.js (which owns Lenis) has finished loading
+  if (scrollBound) return;
+  scrollBound = true;
+  if (lenis) lenis.on("scroll", onScroll);
+  else {
+    let queued = false;
+    addEventListener("scroll", () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; onScroll(); }); } }, { passive: true });
+  }
+  addEventListener("resize", () => { if (ctx) { ctx.active = null; onScroll(); } });
+}
 
 // Tool and cycle analyses: their own page, under the same step bar (Analysis active)
 async function deepDive(root, fleet, study, ref, fileId) {

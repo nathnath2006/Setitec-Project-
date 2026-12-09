@@ -44,14 +44,18 @@ python webapp/server.py --port 9000 --no-browser
 
 ## Using the workbench
 
+The workbench opens on a **sign-in page** with the demo account pre-filled (`admin@setitec.com`): it is a front-end gate only, the session lives in the browser and the sidebar has a sign-out button.
+
 Work is organised in **studies** (kept in the browser). A study is one scrolling page that follows the data pipeline; the bar at the top shows where you are and jumps to any stage:
 
 - **Overview** — the campaign at a glance and the status of each stage. It condenses into the top bar as you scroll.
 - **01 Ingestion** — scan a folder of Setitec exports (read-only) and check files, signals and stop codes before trusting them.
-- **02 Cleaning** — what the preparation keeps, drops or splits: short recordings, peck retracts, KO cycles, program changes, per tool.
+- **02 Cleaning** — a Dataiku-style *prepare recipe*. The script lists processors you switch on, configure or add: on the 100 Hz samples (short recordings, negative currents clipped or interpolated, Hampel spike filter with median or linear imputation, smoothing), then on the cycles (KO cycles kept or removed, program changes, missing indicators imputed with the tool or diameter median/mean or interpolated, extreme values winsorized or removed, reference cycles). A live preview runs the draft on one tool: modified cells are highlighted, removed rows struck through, and each column header has a quality bar and suggested steps. **Run recipe** rebuilds the full dataset (~5 s); every later stage then uses it. Each study keeps its own recipe.
 - **03 Analysis** — the maker × diameter matrix (click a tool for its full page: wear, depth signature, failures, every cycle at 100 Hz) and the group analysis (outliers and clusters).
 - **04 Output** — key findings, ranking per diameter and a scorecard, exportable as CSV or printable as PDF.
 - **05 Validation** — a decision and rationale per tool or for the whole study.
+
+The interface uses the Vercel theme (neutral greys, black primary) and the charts a tuned Crimson Pulse palette: navy for normal data, crimson for KO cycles and wear, sand for stopped cycles. The sign-in photo is from Unsplash (`webapp/static/img/`).
 
 Every chart has a one-line caption; the ⓘ button explains how it is computed. Smooth scrolling uses [Lenis](https://github.com/darkroomengineering/lenis) (MIT, vendored in `webapp/static/vendor/`) and is turned off when the system asks for reduced motion.
 
@@ -67,7 +71,7 @@ How the main numbers are defined:
 
 ## Project layout
 
-- `webapp/` — local dashboard: `server.py` (API and static files), `analysis.py` (group outliers and clusters), `connection.py` (server connection test), `ingestion.py` (folder review)
+- `webapp/` — local dashboard: `server.py` (API and static files), `cleaning.py` (cleaning recipe processors), `analysis.py` (group outliers and clusters), `connection.py` (server connection test), `ingestion.py` (folder review)
 - `notebooks/` — ingestion, per-tool analysis, and data inspection notebooks
 - `helper.py` — shared data loading and feature calculations
 - `Data/` — local source and generated data; ignored by Git

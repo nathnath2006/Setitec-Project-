@@ -99,7 +99,7 @@ export async function renderTool(root, fleet, ref) {
     <div class="section-head"><h2>Failures</h2>
       <p>KO cycles over the ${hasOk ? "OK-cycle" : "all-cycle"} 10–90 % band. Click a cycle to open it.</p></div>
     ${S.n_ko ? `<div class="grid cols-2-1">
-      <div class="card"><div class="legend"><span><i style="background:${rgba("#898781", 0.35)}"></i>${hasOk ? "OK" : "All"} cycles 10–90 %</span><span><i class="line" style="background:var(--ink-2)"></i>Median</span><span><i class="line" style="background:var(--critical)"></i>KO cycle</span></div>
+      <div class="card"><div class="legend"><span><i style="background:${rgba("#8f8f8f", 0.35)}"></i>${hasOk ? "OK" : "All"} cycles 10–90 %</span><span><i class="line" style="background:var(--ink-2)"></i>Median</span><span><i class="line" style="background:var(--critical)"></i>KO cycle</span></div>
         <div class="chart" id="ko" style="height:360px"></div></div>
       <div class="card"><div class="card-head"><h3>${S.n_ko} KO cycles</h3></div><div class="t-scroll" id="ko-list" style="max-height:330px"></div>
         <div style="margin-top:8px">${outcomeLegend()}</div></div>
@@ -238,7 +238,7 @@ function bandShapes(d, c, labels = true) {
   const shapes = [], annotations = [];
   depthBands(d).forEach((b, i) => {
     shapes.push({ type: "rect", xref: "x", yref: "paper", x0: b.x0, x1: b.x1, y0: 0, y1: 1, layer: "below", line: { width: 0 },
-      fillcolor: i % 2 ? "rgba(0,0,0,0)" : rgba("#898781", 0.08) });
+      fillcolor: i % 2 ? "rgba(0,0,0,0)" : rgba("#8f8f8f", 0.08) });
     if (labels) annotations.push({ xref: "x", yref: "paper", x: (b.x0 + b.x1) / 2, y: 1, yanchor: "bottom", showarrow: false, text: b.text, font: { size: 11, color: c.ink2 } });
   });
   return { shapes, annotations };
@@ -266,7 +266,7 @@ function drawSignature(app, d, byIdx, includeKo) {
       hovertemplate: `Cycle %{y} · %{x:.1f} mm<br><b>%{z:.3~f} ${sig.unit}</b><extra></extra>`,
     }];
     if (ko.length) traces.push({ type: "scatter", mode: "markers", x: ko.map(() => X[0] - 0.9), y: ko, cliponaxis: false,
-      marker: { symbol: "x-thin", size: 7, color: c.critical, line: { width: 2, color: c.critical } }, hovertemplate: "Cycle %{y} · KO<extra></extra>" });
+      marker: { symbol: "x-thin", size: 7, color: c.ink, line: { width: 2, color: c.ink } }, hovertemplate: "Cycle %{y} · KO<extra></extra>" });
     plot(el, traces, {
       height: 460, margin: { l: 4, r: 4, t: 22, b: 4 }, shapes: bounds, annotations: labels,
       xaxis: { title: { text: "Depth (mm)" }, showgrid: false, range: [X[0] - 1.5, X[X.length - 1]] },
@@ -304,14 +304,14 @@ function drawEnvelope(app, d, byIdx, includeKo, hasOk) {
   const early = colMean(M, life.slice(0, k)), late = colMean(M, life.slice(-k));
   const what = includeKo ? "cycles" : "OK cycles";
   app.querySelector("#env-legend").innerHTML = `
-    <span><i style="background:${rgba("#898781", 0.35)}"></i>All ${what}, 10–90 %</span>
+    <span><i style="background:${rgba("#8f8f8f", 0.35)}"></i>All ${what}, 10–90 %</span>
     <span><i class="line" style="background:var(--ink-2)"></i>Median</span>
     <span><i class="line" style="background:var(--seq-0)"></i>First ${k} ${what} (mean)</span>
     <span><i class="line" style="background:var(--seq-1)"></i>Last ${k} ${what} (mean)</span>`;
   const { shapes, annotations } = bandShapes(d, c);
   plot(el, [
     { type: "scatter", mode: "lines", x: X, y: p90, line: { width: 0 }, hoverinfo: "skip" },
-    { type: "scatter", mode: "lines", x: X, y: p10, line: { width: 0 }, fill: "tonexty", fillcolor: rgba("#898781", 0.22), hoverinfo: "skip" },
+    { type: "scatter", mode: "lines", x: X, y: p10, line: { width: 0 }, fill: "tonexty", fillcolor: rgba("#8f8f8f", 0.22), hoverinfo: "skip" },
     { type: "scatter", mode: "lines", x: X, y: p50, line: { color: c.ink2, width: 1.5 }, name: "Median", hovertemplate: `Median<br><b>%{y:.3~f}</b><extra></extra>` },
     { type: "scatter", mode: "lines", x: X, y: early, line: { color: c.seq0, width: 2 }, name: `First ${k}`, hovertemplate: `First ${k}<br><b>%{y:.3~f}</b><extra></extra>` },
     { type: "scatter", mode: "lines", x: X, y: late, line: { color: c.seq1, width: 2 }, name: `Last ${k}`, hovertemplate: `Last ${k}<br><b>%{y:.3~f}</b><extra></extra>` },
@@ -332,7 +332,7 @@ function drawFailures(app, d, H, byIdx, hasOk) {
   const { shapes, annotations } = bandShapes(d, c);
   plot(app.querySelector("#ko"), [
     { type: "scatter", mode: "lines", x: X, y: p90, line: { width: 0 }, hoverinfo: "skip" },
-    { type: "scatter", mode: "lines", x: X, y: p10, line: { width: 0 }, fill: "tonexty", fillcolor: rgba("#898781", 0.22), hoverinfo: "skip" },
+    { type: "scatter", mode: "lines", x: X, y: p10, line: { width: 0 }, fill: "tonexty", fillcolor: rgba("#8f8f8f", 0.22), hoverinfo: "skip" },
     { type: "scatter", mode: "lines", x: X, y: p50, line: { color: c.ink2, width: 1.5 }, hoverinfo: "skip" },
     ...koIdx.map((i) => {
       const h = byIdx.get(d.profiles.hole_idx[i]);

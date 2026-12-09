@@ -1,53 +1,7 @@
-// The two stages that only exist on the study page: Cleaning (what the preparation keeps, drops or
-// splits) and Output (the study report: findings, ranking per diameter, scorecard, export).
+// Output stage of the study page: findings, ranking per diameter, scorecard, export.
+// (The Cleaning stage, a Dataiku-style recipe, lives in recipe.js.)
 import { esc, fmt, pct, diam, info, outcomeBar, table, DIAMETERS } from "./ui.js";
 import { toolHref, go } from "./app.js";
-
-// ---------------------------------------------------------------------------------------------
-// Cleaning
-export function renderCleaning(body, C, fleet) {
-  const T = C.totals;
-  const ko = T.ko_end + T.ko_stop;
-  const funnel = [
-    ["Files in the dataset", T.files, "One export per drilled hole"],
-    ["Usable recordings", T.usable, `${T.short} with fewer than ${C.min_samples} samples dropped`],
-    ["Complete indicators", T.usable - T.incomplete, `${T.incomplete} missing a value, left out of group analysis`],
-    ["OK cycles (reference)", T.ok, `${ko} KO cycles kept and marked`],
-  ];
-  const rules = [
-    ["▱", "Short recordings", `Recordings with fewer than ${C.min_samples} samples are treated as empty and left out of every indicator and chart.`, `${T.short} cycle${T.short === 1 ? "" : "s"}`],
-    ["⇣", "Peck retracts", `Depth profiles keep only the samples where the drill reaches a new depth, averaged every ${C.depth_bin_mm} mm, so retracts do not pull curves to zero.`, "every cycle"],
-    ["×", "KO cycles", "Kept and marked, never deleted. Medians, envelopes and drift use OK cycles only when the tool has at least 5 of them.", `${ko} cycles`],
-    ["⚑", "Program changes", "When the set-points (rpm, feed, stroke, peck) change during a test, cycles are split by program and drift is measured on the final program only.", `${T.tools_changed} tool${T.tools_changed === 1 ? "" : "s"}`],
-    ["≈", "Tools without enough OK cycles", "Fall back to all their cycles as reference, and say so on their page.", `${T.tools_all_ref} tool${T.tools_all_ref === 1 ? "" : "s"}`],
-    ["∅", "Incomplete indicators", "Cycles missing one of the group features are left out of outliers and clusters only.", `${T.incomplete} cycle${T.incomplete === 1 ? "" : "s"}`],
-  ];
-  body.innerHTML = `
-    <div class="funnel reveal">${funnel.map(([label, n, sub], i) => `
-      <div class="funnel-step"><div class="funnel-bar"><i style="width:${(n / T.files * 100).toFixed(1)}%"></i></div>
-        <div class="funnel-num">${fmt(n, 0)}</div><div class="funnel-label">${esc(label)}</div><div class="funnel-sub">${esc(sub)}</div>${i < funnel.length - 1 ? '<span class="funnel-arrow">→</span>' : ""}</div>`).join("")}
-    </div>
-    <div class="rule-grid">${rules.map(([icon, title, text, count]) => `
-      <article class="rule-card reveal"><div class="rule-top"><span class="rule-icon">${icon}</span><span class="rule-count">${esc(count)}</span></div>
-        <h3>${esc(title)}</h3><p>${esc(text)}</p></article>`).join("")}
-    </div>
-    <div class="card reveal" style="margin-top:14px"><div class="card-head"><h3>Per tool<span class="sub">What each tool keeps after cleaning. Click a row to open the tool.</span></h3>
-      ${info("Usable = recordings with enough samples. Programs = distinct set-point combinations seen during the test; the final program is the one used by most of the last cycles. Reference = the cycles medians, envelopes and drift are computed on.")}</div>
-      <div class="table-wrap" id="clean-table"></div></div>`;
-  const byRef = new Map(fleet.tools.map((t) => [t.tool_ref, t]));
-  const rows = C.tools.map((r) => ({ ...r, maker: byRef.get(r.tool_ref)?.maker, diameter: byRef.get(r.tool_ref)?.diameter }));
-  table(body.querySelector("#clean-table"), rows, [
-    { key: "tool_ref", label: "Tool", html: (r) => `<span class="mono">${esc(r.tool_ref)}</span> <span class="muted">${esc(r.maker)} ${diam(r.diameter)}</span>` },
-    { key: "files", label: "Files", num: true },
-    { key: "usable", label: "Usable", num: true },
-    { key: "ok", label: "OK", num: true },
-    { key: "ko_end", label: "KO end", num: true, title: "All steps ran, abnormal end code" },
-    { key: "ko_stop", label: "KO stopped", num: true, title: "Stopped before the last step" },
-    { key: "programs", label: "Programs", num: true, html: (r) => `${r.programs}${r.changes ? ' <span class="prog-flag">⚑</span>' : ""}` },
-    { key: "final_program", label: "Final-program cycles", num: true },
-    { key: "reference", label: "Reference", html: (r) => r.reference === "ok" ? "OK cycles" : '<b>All cycles</b>' },
-  ], { onRow: (r) => go(toolHref(r.tool_ref)) });
-}
 
 // ---------------------------------------------------------------------------------------------
 // Output

@@ -74,7 +74,7 @@ export async function renderCycle(root, fleet, fileId, ref) {
     <div class="section-head"><h2>Against the tool envelope</h2><p>This cycle over the 10–90 % band of the ${S.n_ok ? "OK" : "other"} cycles of ${esc(C.tool_ref)}.</p>
       <div class="controls">${seg("signal", Object.entries(SIGNALS).map(([key, v]) => [key, v.label]), state.signal)}</div></div>
     <div class="card">
-      <div class="legend"><span><i style="background:${rgba("#898781", 0.35)}"></i>${S.n_ok ? "OK" : "Other"} cycles, 10–90 %</span><span><i class="line" style="background:var(--ink-2)"></i>Median</span><span><i class="line" style="background:var(--${C.cycle_ok ? "seq-mid" : "critical"})"></i>Cycle ${C.hole_idx}</span></div>
+      <div class="legend"><span><i style="background:${rgba("#8f8f8f", 0.35)}"></i>${S.n_ok ? "OK" : "Other"} cycles, 10–90 %</span><span><i class="line" style="background:var(--ink-2)"></i>Median</span><span><i class="line" style="background:var(--${C.cycle_ok ? "seq-mid" : "critical"})"></i>Cycle ${C.hole_idx}</span></div>
       <div class="chart" id="env" style="height:340px"></div>
     </div>
   </section>
@@ -119,7 +119,7 @@ function drawTrace(app, C) {
     if (i === s.step.length || s.step[i] !== s.step[start]) { spans.push({ step: s.step[start], x0: s.t[start], x1: s.t[i - 1] }); start = i; }
   }
   layout.shapes = spans.map((b, i) => ({ type: "rect", xref: "x", yref: "paper", x0: b.x0, x1: b.x1, y0: 0, y1: 1, layer: "below", line: { width: 0 },
-    fillcolor: i % 2 ? "rgba(0,0,0,0)" : rgba("#898781", 0.08) }));
+    fillcolor: i % 2 ? "rgba(0,0,0,0)" : rgba("#8f8f8f", 0.08) }));
   layout.annotations = spans.filter((b) => b.x1 - b.x0 > 0.5).map((b) => ({ xref: "x", yref: "paper", x: (b.x0 + b.x1) / 2, y: 1, yanchor: "bottom", showarrow: false,
     text: stepName(b.step), font: { size: 11, color: c.ink2 } }));
   plot(app.querySelector("#trace"), traces, layout);
@@ -139,13 +139,13 @@ function drawEnvelope(app, C, T) {
   const bands = T.program.filter((p) => p.depth_start != null);
   plot(el, [
     { type: "scatter", mode: "lines", x: X, y: p90, line: { width: 0 }, hoverinfo: "skip" },
-    { type: "scatter", mode: "lines", x: X, y: p10, line: { width: 0 }, fill: "tonexty", fillcolor: rgba("#898781", 0.22), hoverinfo: "skip" },
+    { type: "scatter", mode: "lines", x: X, y: p10, line: { width: 0 }, fill: "tonexty", fillcolor: rgba("#8f8f8f", 0.22), hoverinfo: "skip" },
     { type: "scatter", mode: "lines", x: X, y: p50, line: { color: c.ink2, width: 1.5 }, name: "Median", hovertemplate: "Median <b>%{y:.3~f}</b><extra></extra>" },
     { type: "scatter", mode: "lines", x: X, y: M[me], line: { color: C.cycle_ok ? c.seqMid : c.critical, width: 2 }, name: `Cycle ${C.hole_idx}`,
       hovertemplate: `Cycle ${C.hole_idx} <b>%{y:.3~f} ${sig.unit}</b><extra></extra>` },
   ], {
     height: 340, margin: { l: 4, r: 12, t: 22, b: 4 }, hovermode: "x unified",
-    shapes: bands.map((b, i) => ({ type: "rect", xref: "x", yref: "paper", x0: b.depth_start, x1: b.depth_end, y0: 0, y1: 1, layer: "below", line: { width: 0 }, fillcolor: i % 2 ? "rgba(0,0,0,0)" : rgba("#898781", 0.08) })),
+    shapes: bands.map((b, i) => ({ type: "rect", xref: "x", yref: "paper", x0: b.depth_start, x1: b.depth_end, y0: 0, y1: 1, layer: "below", line: { width: 0 }, fillcolor: i % 2 ? "rgba(0,0,0,0)" : rgba("#8f8f8f", 0.08) })),
     annotations: bands.map((b) => ({ xref: "x", yref: "paper", x: (b.depth_start + b.depth_end) / 2, y: 1, yanchor: "bottom", showarrow: false, text: stepName(b.step), font: { size: 11, color: c.ink2 } })),
     xaxis: { title: { text: "Depth (mm)" }, hoverformat: ".1f" }, yaxis: { title: { text: `${sig.label} (${sig.unit})` } },
   });

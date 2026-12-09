@@ -17,6 +17,14 @@ export async function get(path) {
   try { return await cache.get(path); } catch (e) { cache.delete(path); throw e; }
 }
 
+export const clearCache = () => cache.clear();
+export async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const out = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(out.error || `${r.status} ${path}`);
+  return out;
+}
+
 // ---------- vocabulary ----------
 export const KPIS = {
   torque_mean: { label: "Mean torque current", unit: "A" },
@@ -150,7 +158,7 @@ export function stepBands(spans, { xref = "x", yref = "paper", label = true } = 
   spans.forEach((s, i) => {
     if (s.x0 == null || s.x1 == null) return;
     shapes.push({ type: "rect", xref, yref: "paper", x0: s.x0, x1: s.x1, y0: 0, y1: 1, layer: "below", line: { width: 0 },
-      fillcolor: i % 2 ? "rgba(0,0,0,0)" : rgba(c.muted.startsWith("#") ? c.muted : "#898781", isDark() ? 0.10 : 0.07) });
+      fillcolor: i % 2 ? "rgba(0,0,0,0)" : rgba(c.muted.startsWith("#") ? c.muted : "#8f8f8f", isDark() ? 0.10 : 0.07) });
     if (label) annotations.push({ xref, yref: "paper", x: (s.x0 + s.x1) / 2, y: 1, yanchor: "bottom", showarrow: false,
       text: s.text, font: { size: 11, color: c.ink2 } });
   });
@@ -338,7 +346,7 @@ export const FEATURES = {
   gap_max: { label: "Max peck gap", unit: "mm" },
 };
 export const DEFAULT_FEATURES = ["torque_p95", "thrust_p95", "torque_mean", "energy_J_per_mm", "cycle_time_s"];
-export const CLUSTER_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#8a5cd1", "#c79a1e", "#d0457a", "#4a9fb5", "#7b7a74"];
+export const CLUSTER_COLORS = ["#24335c", "#e61919", "#d4925a", "#ff8597", "#71717a", "#5b74b8", "#8a1538", "#9a9a52"];
 export function groupUrl(refs, features = DEFAULT_FEATURES) {
   const s = settings();
   return `/api/group?tools=${[...refs].sort().join(",")}&features=${features.join(",")}&z=${s.z}&kmin=${s.kmin}&kmax=${s.kmax}`;
